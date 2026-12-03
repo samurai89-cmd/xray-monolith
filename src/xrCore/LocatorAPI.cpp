@@ -601,8 +601,14 @@ bool ignore_name(const char* _name)
 
 bool ignore_path(const char* _path)
 {
-	HANDLE h = CreateFile(_path, 0, 0, NULL, OPEN_EXISTING,
-	                      FILE_ATTRIBUTE_READONLY | FILE_FLAG_NO_BUFFERING, NULL);
+	// Existence check only (no access requested). FILE_FLAG_BACKUP_SEMANTICS is
+	// required to open a directory, and the share flags let files that are
+	// already open pass. Without them every subfolder (and every open file) was
+	// treated as missing, so a script file list (FS_file_list_ex, which sets
+	// flNeedCheck and rescans the path) dropped all subfolders of a recursive
+	// path such as $game_config$ from the file index.
+	HANDLE h = CreateFile(_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+	                      FILE_ATTRIBUTE_READONLY | FILE_FLAG_BACKUP_SEMANTICS, NULL);
 
 	if (h != INVALID_HANDLE_VALUE)
 	{
