@@ -20,6 +20,8 @@ ATMOS_FILES = ("deffer_impl_flat.ps",)
 ATMOS_COMPONENTS = ("atmos_rc8", "atmos_rc82")
 # Glossy Puddles Overhaul v2.7 deffer_impl_flat.ps, one per weather family.
 GLOSSY_PUDDLES = ("glossy_puddles_pbr", "glossy_puddles_sss")
+# Glossy Puddles Overhaul v2.5 deffer_impl_flat.ps from patch 0.721, for users without v2.7.
+GLOSSY_PUDDLES_V25 = ("glossy_puddles_v25_pbr", "glossy_puddles_v25_sss")
 
 
 def copy_file(source: Path, destination: Path) -> None:
@@ -61,7 +63,7 @@ def build(output: Path, version: str = VERSION) -> None:
         )
 
     # atmos_rc82 adds RC8.2's own headers, with its per-frame noise held still under the upscaler.
-    for component in ("atmos_rc82", "better_beefs", "better_beefs_atmos_rc8", "better_beefs_atmos_rc82", *GLOSSY_PUDDLES):
+    for component in ("atmos_rc82", "better_beefs", "better_beefs_atmos_rc8", "better_beefs_atmos_rc82", *GLOSSY_PUDDLES, *GLOSSY_PUDDLES_V25):
         component_source = SOURCE / component / "gamedata"
         for source in sorted(component_source.rglob("*")):
             if source.is_file():
@@ -83,6 +85,7 @@ def build(output: Path, version: str = VERSION) -> None:
         "wearable.txt": "Selected: WearableDevices compatibility.",
         "better_beefs.txt": "Selected: Better Beef's NVGs (.19) compatibility.",
         "glossy_puddles.txt": "Selected: Glossy Puddles Overhaul v2.7 compatibility.",
+        "glossy_puddles_v25.txt": "Selected: Glossy Puddles Overhaul v2.5 compatibility (legacy, from patch 0.721).",
     }
     for name, description in selections.items():
         write_text(stage / "selections" / name, f"{description}\nPatch: {version}\n")

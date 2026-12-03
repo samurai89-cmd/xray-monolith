@@ -158,6 +158,25 @@ Keep the original Glossy Puddles mod enabled, above this patch.</description>
                 <type name="Optional" />
               </typeDescriptor>
             </plugin>
+            <plugin name="Glossy Puddles Overhaul v2.5 compatibility (legacy)">
+              <description>Select only if Glossy Puddles Overhaul v2.5 (Erandis) is installed and v2.7 is not.
+Restores the 0.721 patch's Glossy Puddles v2.5 shaders unchanged, so v2.5 keeps working with
+these binaries. Without v2.7's features (afterglow, gp_prank.h).
+
+Matches the Atmospherics choice on page 2 the same way as the v2.7 option.
+Tick only one Glossy Puddles option. If both are ticked, v2.7 wins.
+
+Keep the original Glossy Puddles mod enabled, above this patch.</description>
+              <files>
+                <file source="selections\glossy_puddles_v25.txt" destination="DLSS Compatibility - Instructions\Glossy Puddles selected.txt" priority="0" />
+              </files>
+              <conditionFlags>
+                <flag name="dlss_glossy_puddles_v25">On</flag>
+              </conditionFlags>
+              <typeDescriptor>
+                <type name="Optional" />
+              </typeDescriptor>
+            </plugin>
           </plugins>
         </group>
       </optionalFileGroups>
@@ -201,6 +220,24 @@ Keep the original Glossy Puddles mod enabled, above this patch.</description>
         </dependencies>
         <files>
           <folder source="components\glossy_puddles_sss\gamedata" destination="gamedata" priority="250" />
+        </files>
+      </pattern>
+      <pattern>
+        <dependencies operator="And">
+          <flagDependency flag="dlss_weather_family" value="pbr" />
+          <flagDependency flag="dlss_glossy_puddles_v25" value="On" />
+        </dependencies>
+        <files>
+          <folder source="components\glossy_puddles_v25_pbr\gamedata" destination="gamedata" priority="240" />
+        </files>
+      </pattern>
+      <pattern>
+        <dependencies operator="And">
+          <flagDependency flag="dlss_weather_family" value="sss" />
+          <flagDependency flag="dlss_glossy_puddles_v25" value="On" />
+        </dependencies>
+        <files>
+          <folder source="components\glossy_puddles_v25_sss\gamedata" destination="gamedata" priority="240" />
         </files>
       </pattern>
     </patterns>

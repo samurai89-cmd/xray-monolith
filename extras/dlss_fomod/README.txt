@@ -45,6 +45,11 @@ Glossy Puddles Overhaul v2.7 (Erandis):
     anything else                      -> Glossy Puddles "SSS Based Weathers"
   Put Glossy Puddles above this compatibility patch in MO2's left pane.
 
+Glossy Puddles Overhaul v2.5 (legacy option):
+  For users who cannot get v2.7. Tick it instead of the v2.7 option.
+  Installs the 0.721 patch's v2.5 shaders unchanged (no v2.7 afterglow).
+  Same Atmospherics matching as v2.7. Tick only one Glossy Puddles option.
+
 ATMOSPHERICS
 ------------
 Supported: stock GAMMA Atmospherics (2.68.93 Hotfix 3), 2.69 RC8 hotfix 4
