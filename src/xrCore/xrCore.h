@@ -299,6 +299,7 @@ DEFINE_VECTOR(xr_rtoken, RTokenVec, RTokenVecIt);
 #endif
 #include "FileSystem.h"
 #include "FTimer.h"
+#include "hitch_log.h"
 #include "xr_delegate.h"
 #include "_noncopyable.h"
 #include "intrusive_ptr.h"

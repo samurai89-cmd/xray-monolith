@@ -328,6 +328,14 @@ void CSheduler::Pop()
 int SchedulerBatchSize = 256;
 BOOL SchedulerLog = FALSE;
 extern ENGINE_API IGame_Level* g_pGameLevel;
+// The object can unregister in its update, but it is still allocated when the update returns
+static void hitch_schedule_done(ISheduled* O, u64 start)
+{
+	const u64 ticks = CPU::QPC() - start;
+	if (hitch::add_call(hitch::call_schedule, ticks))
+		hitch::name_call(hitch::call_schedule, ticks, O->shedule_Name().c_str());
+}
+
 void CSheduler::ProcessStep()
 {
 	// Normal priority
@@ -397,7 +405,10 @@ void CSheduler::ProcessStep()
 			u32 dwUpdate = dwMin + iFloor(float(dwMax - dwMin) * scale);
 			clamp(dwUpdate, u32(_max(dwMin, u32(20))), dwMax);
 
+			const u64 hitch_start = hitch::g_on ? CPU::QPC() : 0;
 			T.Object->shedule_Update(clampr(Elapsed, u32(1), u32(_max(u32(T.Object->shedule.t_max), u32(1000)))));
+			if (hitch_start)
+				hitch_schedule_done(T.Object, hitch_start);
 
 			// Fill item structure
 			Item TNext;
@@ -508,7 +519,10 @@ void CSheduler::UpdateRT()
 		VERIFY(T.Object->dbg_startframe != Device.dwFrame);
 		T.Object->dbg_startframe = Device.dwFrame;
 #endif
+		const u64 hitch_start = hitch::g_on ? CPU::QPC() : 0;
 		T.Object->shedule_Update(Elapsed);
+		if (hitch_start)
+			hitch_schedule_done(T.Object, hitch_start);
 		T.dwTimeOfLastExecute = dwTime;
 	}
 	m_processing_nowRT = false;

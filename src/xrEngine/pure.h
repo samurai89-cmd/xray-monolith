@@ -111,6 +111,37 @@ public:
 		in_process = false;
 	};
 
+	// Process, handing each client's type name and start stamp to done after its call.
+	// The name is read before the call, as a client can delete itself in it
+	template <class Done>
+	void ProcessTimed(RP_FUNC* f, Done&& done)
+	{
+		in_process = true;
+		if (R.empty()) return;
+		if (R[0].Prio == REG_PRIORITY_CAPTURE)
+		{
+			void* const O = R[0].Object;
+			const char* const name = typeid(*static_cast<T*>(O)).name();
+			const u64 start = CPU::QPC();
+			f(O);
+			done(name, start);
+		}
+		else
+		{
+			for (u32 i = 0; i < R.size(); i++)
+				if (R[i].Prio != REG_PRIORITY_INVALID)
+				{
+					void* const O = R[i].Object;
+					const char* const name = typeid(*static_cast<T*>(O)).name();
+					const u64 start = CPU::QPC();
+					f(O);
+					done(name, start);
+				}
+		}
+		if (changed) Resort();
+		in_process = false;
+	};
+
 	void Resort(void)
 	{
 		qsort(&*R.begin(), R.size(), sizeof(_REG_INFO), _REG_Compare);

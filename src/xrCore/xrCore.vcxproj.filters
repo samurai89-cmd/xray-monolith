@@ -129,6 +129,9 @@
     <ClCompile Include="FS.cpp">
       <Filter>FS</Filter>
     </ClCompile>
+    <ClCompile Include="hitch_log.cpp">
+      <Filter>Kernel</Filter>
+    </ClCompile>
     <ClCompile Include="LocatorAPI.cpp">
       <Filter>FS</Filter>
     </ClCompile>
@@ -434,6 +437,9 @@
     </ClInclude>
     <ClInclude Include="FS_internal.h">
       <Filter>FS</Filter>
+    </ClInclude>
+    <ClInclude Include="hitch_log.h">
+      <Filter>Kernel</Filter>
     </ClInclude>
     <ClInclude Include="LocatorAPI.h">
       <Filter>FS</Filter>

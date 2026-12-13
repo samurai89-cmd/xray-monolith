@@ -71,6 +71,158 @@ extern ENGINE_API float psCamAttachedFOV;
 BOOL g_bLoaded = FALSE;
 ref_light precache_light = 0;
 
+// hitch_log: frames slower than this many milliseconds are written to the log, 0 is off
+ENGINE_API int ps_hitch_log = 0;
+
+namespace
+{
+// Main thread time of one frame, in the order the frame runs. Each mark gives the time
+// since the previous mark to one part
+struct hitch_frame
+{
+	enum part { reflex, before, frame, prepare, limiter, render, join, rest, part_count };
+
+	bool valid = false;
+	u32 frame_no = 0;
+	u64 start = 0;
+	u64 last = 0;
+	u64 parts[part_count] = {};
+
+	void mark(part p)
+	{
+		if (!valid)
+			return;
+		const u64 now = CPU::QPC();
+		parts[p] += now - last;
+		last = now;
+	}
+};
+
+hitch_frame g_hitch;
+
+struct hitch_session
+{
+	u32 frames = 0;
+	u32 hitches = 0;
+	float worst = 0.f;
+	double hitch_ms = 0.0;
+	double load_ms[hitch::load_count] = {};
+	u32 loads[hitch::load_count] = {};
+};
+
+hitch_session g_hitch_session;
+
+const char* const hitch_load_names[hitch::load_count] = {
+	"files", "textures", "models", "sounds", "shaders from cache", "shaders compiled", "spawns"};
+
+// MSVC type names start with "class " or "struct "
+const char* hitch_type_name(const char* n)
+{
+	if (!strncmp(n, "class ", 6))
+		return n + 6;
+	if (!strncmp(n, "struct ", 7))
+		return n + 7;
+	return n;
+}
+
+void hitch_report(float interval, const hitch::frame_stats& s)
+{
+	using hitch::ms;
+	const hitch_frame& f = g_hitch;
+	const float present = ms(s.span[hitch::span_present]);
+	float main = 0.f;
+	for (u32 i = 0; i < hitch_frame::part_count; ++i)
+		main += ms(f.parts[i]);
+	const float render = ms(f.parts[hitch_frame::render]);
+
+	Msg("~ [hitch] %.1f ms frame %u at %.1f s: reflex %.1f, before %.1f, frame %.1f, prepare %.1f, limiter %.1f, render %.1f, "
+		"present %.1f, join %.1f, rest %.1f, outside %.1f",
+		interval, f.frame_no, float(Device.dwTimeGlobal) / 1000.f, ms(f.parts[hitch_frame::reflex]),
+		ms(f.parts[hitch_frame::before]), ms(f.parts[hitch_frame::frame]), ms(f.parts[hitch_frame::prepare]),
+		ms(f.parts[hitch_frame::limiter]), render > present ? render - present : 0.f, present, ms(f.parts[hitch_frame::join]),
+		ms(f.parts[hitch_frame::rest]), interval > main ? interval - main : 0.f);
+
+	const hitch::call_stat& fc = s.call[hitch::call_frame];
+	const hitch::call_stat& uc = s.call[hitch::call_update];
+	const hitch::call_stat& sc = s.call[hitch::call_schedule];
+	Msg("~ [hitch]   frame clients %.1f, slowest %.1f %s | object updates %.1f in %u, slowest %.1f %s | "
+		"scheduled %.1f in %u, slowest %.1f %s | game task %.1f, lua gc %.1f",
+		ms(fc.ticks), ms(fc.worst_ticks), fc.worst[0] ? hitch_type_name(fc.worst) : "-", ms(uc.ticks), uc.count,
+		ms(uc.worst_ticks), uc.worst[0] ? uc.worst : "-", ms(sc.ticks), sc.count, ms(sc.worst_ticks),
+		sc.worst[0] ? sc.worst : "-", ms(s.span[hitch::span_game]), ms(s.span[hitch::span_lua_gc]));
+
+	string1024 loads;
+	loads[0] = 0;
+	for (u32 k = 0; k < hitch::load_count; ++k)
+	{
+		const hitch::load_stat& l = s.load[k];
+		if (!l.count)
+			continue;
+		string256 one;
+		if (k == hitch::load_file)
+			xr_sprintf(one, "%s%s %u (%.1f MB) %.1f ms, slowest %.1f %s", loads[0] ? " | " : "", hitch_load_names[k], l.count,
+				float(double(l.bytes) / 1048576.0), ms(l.ticks), ms(l.worst_ticks), l.worst);
+		else
+			xr_sprintf(one, "%s%s %u %.1f ms, slowest %.1f %s", loads[0] ? " | " : "", hitch_load_names[k], l.count, ms(l.ticks),
+				ms(l.worst_ticks), l.worst);
+		xr_strcat(loads, one);
+	}
+	Msg("~ [hitch]   loads: %s", loads[0] ? loads : "none");
+}
+
+// Closes the last frame at the start of this one, and logs it when it was too slow.
+// Frames that load, wait in a menu or pause are not counted
+void hitch_frame_begin(bool countable)
+{
+	const bool on = ps_hitch_log > 0;
+	hitch::g_on = on ? 1 : 0;
+	const u64 now = CPU::QPC();
+
+	if (g_hitch.valid)
+	{
+		hitch::frame_stats s;
+		hitch::take(s);
+		const float interval = hitch::ms(now - g_hitch.start);
+		hitch_session& h = g_hitch_session;
+		++h.frames;
+		for (u32 k = 0; k < hitch::load_count; ++k)
+		{
+			h.loads[k] += s.load[k].count;
+			h.load_ms[k] += hitch::ms(s.load[k].ticks);
+		}
+		if (on && interval >= float(ps_hitch_log))
+		{
+			++h.hitches;
+			h.hitch_ms += interval;
+			h.worst = _max(h.worst, interval);
+			hitch_report(interval, s);
+		}
+	}
+	else if (on)
+	{
+		// Drops what loading or a menu left behind
+		hitch::frame_stats s;
+		hitch::take(s);
+	}
+
+	if (!on && g_hitch_session.frames)
+	{
+		const hitch_session& h = g_hitch_session;
+		Msg("~ [hitch] off after %u frames: %u over the limit, %.0f ms in them, worst %.1f ms", h.frames, h.hitches, h.hitch_ms, h.worst);
+		for (u32 k = 0; k < hitch::load_count; ++k)
+			if (h.loads[k])
+				Msg("~ [hitch]   %s %u, %.0f ms", hitch_load_names[k], h.loads[k], h.load_ms[k]);
+		g_hitch_session = hitch_session();
+	}
+
+	g_hitch = hitch_frame();
+	g_hitch.valid = on && countable;
+	g_hitch.frame_no = Device.dwFrame + 1;
+	g_hitch.start = now;
+	g_hitch.last = now;
+}
+}
+
 BOOL mt_calc_bones = TRUE;
 BOOL psLua_ParallelGC = TRUE;
 BOOL psLua_ParallelGC_debug = FALSE;
@@ -387,6 +539,7 @@ void CRenderDevice::on_idle()
 
 	if (g_loading_events.size())
 	{
+		hitch_frame_begin(false);
 		// Loads lower the perf hub's gate, so the hub skips the frames they span
 		frame_record_on = false;
 		{
@@ -405,9 +558,11 @@ void CRenderDevice::on_idle()
 		g_SASH.StartBenchmark();
 	}
 
+	hitch_frame_begin(!Paused() && !IsMainMenuActive() && !dwPrecacheFrame && g_pGameLevel && g_pGameLevel->bReady);
 #ifdef XR_DX12_BRIDGE
     fg::BeginSimulation();
 #endif
+	g_hitch.mark(hitch_frame::reflex);
 	if (Device.ModelDefferClear)
 	{
 		Device.ModelDefferClear();
@@ -437,7 +592,9 @@ void CRenderDevice::on_idle()
 	// The perf hub raises the gate in seqFrame, so it holds from FrameMove to the next
 	if (frame_record_on)
 		frame_record.start = CPU::QPC();
+	g_hitch.mark(hitch_frame::before);
 	FrameMove();
+	g_hitch.mark(hitch_frame::frame);
 	const bool record = frame_record_on;
 
     if (g_pGamePersistent != nullptr)
@@ -535,6 +692,7 @@ void CRenderDevice::on_idle()
 	Device.LuaGCCount = 0;
 
 	secondary_tasks.run(&XRay::Engine::GameThread);
+	g_hitch.mark(hitch_frame::prepare);
 	
 	if (record)
 		frame_record.cap[0] = CPU::QPC();
@@ -576,6 +734,7 @@ void CRenderDevice::on_idle()
 #endif // ECO_RENDER END
 	if (record)
 		frame_record.cap[1] = CPU::QPC();
+	g_hitch.mark(hitch_frame::limiter);
 
 #ifndef DEDICATED_SERVER
 	Statistic->RenderTOTAL_Real.FrameStart();
@@ -604,6 +763,7 @@ void CRenderDevice::on_idle()
 	Statistic->RenderTOTAL.accum = Statistic->RenderTOTAL_Real.accum;
 #endif 
 	Device.isRendering = false;
+	g_hitch.mark(hitch_frame::render);
 
 	if (record)
 		frame_record.join[0] = CPU::QPC();
@@ -611,6 +771,7 @@ void CRenderDevice::on_idle()
 		PROF_EVENT("secondary_tasks.wait", PROF_CAT(Wait));
 		secondary_tasks.wait();
 	}
+	g_hitch.mark(hitch_frame::join);
 	if (record)
 	{
 		frame_record.join[1] = CPU::QPC();
@@ -631,6 +792,7 @@ void CRenderDevice::on_idle()
 #endif
 	if (!b_is_Active)
 		Sleep(1);
+	g_hitch.mark(hitch_frame::rest);
 }
 
 #ifdef INGAME_EDITOR
@@ -789,7 +951,17 @@ void CRenderDevice::FrameMove()
 	ShaderBus::frame_latch();
 	
 	START_PROFILE("Process seqFrame", PROF_CAT(GameLogic));
-	Device.seqFrame.Process(rp_Frame);
+	if (hitch::g_on)
+	{
+		Device.seqFrame.ProcessTimed(rp_Frame, [](const char* name, u64 start)
+		{
+			const u64 ticks = CPU::QPC() - start;
+			if (hitch::add_call(hitch::call_frame, ticks))
+				hitch::name_call(hitch::call_frame, ticks, name);
+		});
+	}
+	else
+		Device.seqFrame.Process(rp_Frame);
 	STOP_PROFILE;
 	
 	g_bLoaded = TRUE;

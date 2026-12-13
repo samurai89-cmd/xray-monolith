@@ -85,6 +85,8 @@ public:
 	}
 };
 
+extern ENGINE_API int ps_hitch_log;
+
 #if XRCORE_PROFILER == PROFILER_OPTICK
 // Records the given number of frames in the profiler and saves them to logs\optick.opt
 extern ENGINE_API int g_prof_capture_frames;
@@ -1206,6 +1208,8 @@ void CCC_Register()
 	CMD4(CCC_Float, "g_dispersion_base", &g_dispersion_base, 0.0f, 5.0f);
 	CMD4(CCC_Float, "g_dispersion_factor", &g_dispersion_factor, 0.1f, 10.0f);
 	CMD4(CCC_Integer, "g_ai_unlimited_ammo", &g_ai_unlimited_ammo, 0, 1);
+	// Frames slower than this many milliseconds are written to the log with where their time went, 0 is off
+	CMD4(CCC_Integer, "hitch_log", &ps_hitch_log, 0, 10000);
 
 	// Render device states
 	CMD4(CCC_Integer, "r__supersample", &ps_r__Supersample, 1, 4);
