@@ -66,6 +66,9 @@ public:
 	virtual void Begin();
 	virtual void Clear();
 	virtual void End();
+#ifdef XR_DX12_BRIDGE
+	void OnBridgePresentFailed(HRESULT hr);
+#endif
 	virtual void ClearTarget();
 	virtual void SetCacheXform(Fmatrix& mView, Fmatrix& mProject);
 	virtual void SetCacheXform_prev(Fmatrix& mView, Fmatrix& mProject);
