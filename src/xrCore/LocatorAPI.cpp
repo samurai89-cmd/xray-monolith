@@ -1412,8 +1412,6 @@ T* CLocatorAPI::r_open_impl(LPCSTR path, LPCSTR _fname)
 	}
 
 	// OK, analyse
-	hitch::load_scope hitch_scope(hitch::load_file, fname);
-	hitch_scope.add_bytes(data.desc.size_real);
 	if (0xffffffff == data.desc.vfs)
 		file_from_cache(R, fname, sizeof(fname), data.desc, source_name);
 	else

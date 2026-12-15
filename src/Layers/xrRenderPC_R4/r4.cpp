@@ -1263,7 +1263,6 @@ HRESULT CRender::shader_compile(
 	DWORD Flags,
 	void*& result)
 {
-	hitch::load_scope hitch_scope(hitch::load_shader_cache, name);
 	D3D_SHADER_MACRO defines [128];
 	int def_it = 0;
 	char c_smapsize [32];
@@ -2067,7 +2066,6 @@ HRESULT CRender::shader_compile(
 
 	if (FAILED(_result))
 	{
-		hitch::load_scope hitch_compile(hitch::load_shader_compile, name);
 		includer Includer;
 		LPD3DBLOB pShaderBuf = NULL;
 		LPD3DBLOB pErrorBuf = NULL;

@@ -108,7 +108,6 @@ dxRender_Visual* CModelPool::Instance_Duplicate(dxRender_Visual* V)
 
 dxRender_Visual* CModelPool::Instance_Load(const char* N, BOOL allow_register, bool assert)
 {
-	hitch::load_scope hitch_scope(hitch::load_model, N);
 	dxRender_Visual* V;
 	string_path fn;
 	string_path name;
@@ -161,7 +160,6 @@ dxRender_Visual* CModelPool::Instance_Load(const char* N, BOOL allow_register, b
 
 dxRender_Visual* CModelPool::Instance_Load(LPCSTR name, IReader* data, BOOL allow_register)
 {
-	hitch::load_scope hitch_scope(hitch::load_model, name);
 	dxRender_Visual* V;
 
 	ogf_header H;

@@ -130,18 +130,7 @@ void CObjectList::SingleUpdate(CObject* O)
 
 	// Msg ("[%d][0x%08x]IAmNotACrowAnyMore (CObjectList::SingleUpdate)", Device.dwFrame, fast_dynamic_cast<void*>(O));
 
-	const u64 hitch_start = hitch::g_on ? CPU::QPC() : 0;
 	O->UpdateCL();
-	if (hitch_start)
-	{
-		const u64 ticks = CPU::QPC() - hitch_start;
-		if (hitch::add_call(hitch::call_update, ticks))
-		{
-			string256 name;
-			xr_sprintf(name, "%s (%s)", O->cName().c_str(), O->cNameSect().c_str());
-			hitch::name_call(hitch::call_update, ticks, name);
-		}
-	}
 #ifdef DEBUG
 	VERIFY3(O->dbg_update_cl == Device.dwFrame, "Broken sequence of calls to 'UpdateCL'", *O->cName());
 #endif

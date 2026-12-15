@@ -499,7 +499,6 @@ void dxRenderDeviceRender::End()
 		gpu_timeline::frame_end();
 # endif
 
-	const u64 hitch_present = hitch::g_on ? CPU::QPC() : 0;
 	CRenderDevice::FrameRecord* const record = Device.frame_record_on ? &Device.frame_record : nullptr;
 	if (record)
 	{
@@ -523,8 +522,6 @@ void dxRenderDeviceRender::End()
 	}
 	if (record)
 		record->present[1] = CPU::QPC();
-	if (hitch_present)
-		hitch::add_span(hitch::span_present, CPU::QPC() - hitch_present);
 #else //!USE_DX10 || USE_DX11
 	CHK_DX(HW.pDevice->EndScene());
 

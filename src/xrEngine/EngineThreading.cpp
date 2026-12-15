@@ -15,21 +15,6 @@ BOOL mt_SchedulerRT = FALSE;
 
 namespace
 {
-// Adds a task body's time to the hitch log's frame
-struct hitch_span
-{
-	hitch::span_kind kind;
-	u64 start;
-
-	hitch_span(hitch::span_kind k) : kind(k), start(hitch::g_on ? CPU::QPC() : 0) {}
-
-	~hitch_span()
-	{
-		if (start)
-			hitch::add_span(kind, CPU::QPC() - start);
-	}
-};
-
 // Stamps a task body into the perf hub's frame record while the hub reads it
 struct task_stamp
 {
@@ -164,7 +149,6 @@ void XRay::Engine::GameThread()
 {
 	PROF_THREAD("Secondary Task 2")
 	task_stamp stamp(CRenderDevice::FrameRecord::task_game);
-	hitch_span hitch_game(hitch::span_game);
 		
 	// we has granted permission to execute
 	if (g_hud)
@@ -214,7 +198,6 @@ void XRay::Engine::GameThread()
     static auto LuaGC = []()
     {
         PROF_EVENT("seqLuaGC", PROF_CAT(Script));
-        hitch_span hitch_gc(hitch::span_lua_gc);
         // Do at least once
         do
         {

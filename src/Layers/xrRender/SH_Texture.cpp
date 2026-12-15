@@ -220,7 +220,6 @@ void CTexture::Load()
 {
 	PROF_EVENT("CTexture::Load", PROF_CAT(Streaming));
 	if (flags.bLoaded || flags.bLoading) return;
-	hitch::load_scope hitch_scope(hitch::load_texture, *cName);
 	flags.bLoading = true;
 	flags.bLoaded = false;
 	desc_cache = 0;
