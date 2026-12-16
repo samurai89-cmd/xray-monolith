@@ -11,6 +11,8 @@
 #include "physics_shell_scripted.h"
 #include "debug_renderer.h"
 #include "../Layers/xrRender/LightTrack.h"
+#include "../xrEngine/Fmesh.h"
+#include "../xrEngine/bone.h"
 
 static void update_visbox_attachment(IKinematics* k)
 {
@@ -1671,10 +1673,100 @@ void set_skip_marker(IRenderVisual* vis, bool skip)
             child->getVisData().skip_marker = skip;
 }
 
+// Script attachments need a skeletal model. A script that asks for a model that
+// is missing or has no bones used to stop the game (Can't find model file, or
+// R_ASSERT dcast_PKinematics). Now nothing happens: a model change is ignored,
+// and a new attachment gets an empty one-bone model that draws nothing and has
+// no collision, so every attachment function keeps working. Logged once per model.
+static void report_unusable_attachment_model(LPCSTR model_name, LPCSTR reason, bool has_model)
+{
+	static xr_set<shared_str> reported;
+	if (!reported.insert(shared_str(model_name)).second)
+		return;
+	Msg("! [script attachment] model '%s' %s; %s", model_name, reason,
+		has_model ? "the model change is ignored" : "the attachment is created without a visible model");
+}
+
+static bool attachment_model_exists(LPCSTR model_name)
+{
+	string_path name, fn;
+	if (0 == strext(model_name)) strconcat(sizeof(name), name, model_name, ".ogf");
+	else xr_strcpy(name, sizeof(name), model_name);
+	return FS.exist(model_name) || FS.exist(fn, "$level$", name) || FS.exist(fn, "$game_meshes$", name);
+}
+
+// A skeletal model with one bone ("root") and no meshes
+static IRenderVisual* create_empty_attachment_visual()
+{
+	CMemoryWriter W;
+
+	ogf_header hdr;
+	ZeroMemory(&hdr, sizeof(hdr));
+	hdr.format_version = xrOGF_FormatVersion;
+	hdr.type = MT_SKELETON_RIGID;
+	hdr.bs.r = 0.01f;
+	W.open_chunk(OGF_HEADER);
+	W.w(&hdr, sizeof(hdr));
+	W.close_chunk();
+
+	// The children chunk must not be empty; it holds no child (no sub-chunk 0)
+	W.open_chunk(OGF_CHILDREN);
+	W.open_chunk(0xFFFF);
+	W.w_u32(0);
+	W.close_chunk();
+	W.close_chunk();
+
+	Fobb obb;
+	obb.identity();
+	W.open_chunk(OGF_S_BONE_NAMES);
+	W.w_u32(1);
+	W.w_stringZ("root");
+	W.w_stringZ("");
+	W.w(&obb, sizeof(obb));
+	W.close_chunk();
+
+	SBoneShape shape; // stNone: no collision or physics shapes
+	SJointIKData ik;
+	W.open_chunk(OGF_S_IKDATA);
+	W.w_u32(1); // IK data version (with friction)
+	W.w_stringZ("default_object");
+	W.w(&shape, sizeof(shape));
+	ik.Export(W);
+	W.w_fvector3(Fvector().set(0.f, 0.f, 0.f)); // bind rotation
+	W.w_fvector3(Fvector().set(0.f, 0.f, 0.f)); // bind position
+	W.w_float(0.f); // mass
+	W.w_fvector3(Fvector().set(0.f, 0.f, 0.f)); // centre of mass
+	W.close_chunk();
+
+	IReader R(W.pointer(), W.size());
+	return ::Render->model_Create("script_attachment_empty_model", &R);
+}
+
 void script_attachment::LoadModel(LPCSTR model_name, bool keep_bc)
 {
-	if (m_model_name == model_name)
+	if (renderable.visual && m_model_name == model_name)
 		return;
+
+	IRenderVisual* new_visual = nullptr;
+	if (!model_name || !model_name[0] || !attachment_model_exists(model_name))
+		report_unusable_attachment_model(model_name ? model_name : "", "was not found", renderable.visual != nullptr);
+	else
+	{
+		new_visual = ::Render->model_Create(model_name);
+		if (new_visual && !new_visual->dcast_PKinematics())
+		{
+			::Render->model_Delete(new_visual);
+			new_visual = nullptr;
+			report_unusable_attachment_model(model_name, "has no bones (not a skeletal model)", renderable.visual != nullptr);
+		}
+	}
+
+	if (!new_visual)
+	{
+		if (renderable.visual)
+			return; // keep the current model
+		new_visual = create_empty_attachment_visual();
+	}
 
 	m_model_name = model_name;
 
@@ -1687,7 +1779,7 @@ void script_attachment::LoadModel(LPCSTR model_name, bool keep_bc)
 		::Render->model_Delete(renderable.visual);
 	}
 	
-	renderable.visual = ::Render->model_Create(*m_model_name);
+	renderable.visual = new_visual;
 	R_ASSERT(renderable.visual);
 	R_ASSERT(renderable.visual->dcast_PKinematics());
 	renderable.visual->MarkIgnoreOptimization(m_type == eSA_HUD || m_type == eSA_CamAttached);
