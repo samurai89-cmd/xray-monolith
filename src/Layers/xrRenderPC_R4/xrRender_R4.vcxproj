@@ -619,6 +619,9 @@
     <ClInclude Include="FSR3Wrapper.h" />
     <ClInclude Include="light_gi.h" />
     <ClInclude Include="NGXWrapper.h" />
+    <ClInclude Include="Dlss\DlssD3D11.h" />
+    <ClInclude Include="Dlss\DlssTemporal.h" />
+    <ClInclude Include="Dlss\UpscalerDiagnostics.h" />
     <ClInclude Include="r2_types.h" />
     <ClInclude Include="r4.h" />
     <ClInclude Include="r4_rendertarget.h" />
@@ -829,6 +832,10 @@
     <ClCompile Include="FSR3Wrapper.cpp" />
     <ClCompile Include="light_GI.cpp" />
     <ClCompile Include="NGXWrapper.cpp" />
+    <ClCompile Include="Dlss\DlssD3D11.cpp">
+      <ExcludedFromBuild Condition="'$(Configuration)'!='Release-DX12'">true</ExcludedFromBuild>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="r2_test_hw.cpp" />
     <ClCompile Include="r4.cpp" />
     <ClCompile Include="r4_loader.cpp" />
