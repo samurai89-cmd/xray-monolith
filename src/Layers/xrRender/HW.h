@@ -47,6 +47,7 @@ public:
     HRESULT Present(UINT interval, UINT flags);
     HRESULT ResizePresentation(UINT width, UINT height, DXGI_FORMAT format, UINT flags);
     HRESULT GetPresentationSurface(ID3D11Texture2D** surface) const;
+    D3D12PresentBridge* PresentationBridge() const { return m_presentBridge; }
 #endif
 
 #if defined(USE_DX10) || defined(USE_DX11)

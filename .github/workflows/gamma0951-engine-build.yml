@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: gamma0951-engine-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   SOLUTION_FILE_PATH: src/engine-vs2026.sln
@@ -133,7 +133,7 @@ jobs:
         new-item -path "$root/Anomaly/db/mods" -itemtype directory -force | out-null
         copy-item -path "./parts/*_exe/*.exe" -destination "$root/Anomaly/bin" -force
         copy-item -path "./parts/gamedata/${{ env.PACK_GAMEDATA_NAME }}" -destination "$root/Anomaly/db/mods" -force
-        @('DEVELOPMENT BUILD ONLY', 'SSS24 stock upscaling; DX12 presentation transport and Present recovery only.', 'Frame generation not yet integrated. Do not install old compatibility FOMOD.') | Set-Content -Path "$root/DEVELOPMENT_STATUS.txt"
+        @('DEVELOPMENT BUILD ONLY', 'SSS24 stock upscaling; DX12 presentation and Present recovery; experimental FSR frame generation (off by default).', 'FSR FG requires the compatible signed AMD FFX2 runtime beside the executable. DLSS-G not integrated. Do not install old compatibility FOMOD.') | Set-Content -Path "$root/DEVELOPMENT_STATUS.txt"
         Get-ChildItem -Path $root -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
 
     - name: Upload bundle

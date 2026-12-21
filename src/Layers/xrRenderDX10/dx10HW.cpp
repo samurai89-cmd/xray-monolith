@@ -14,6 +14,7 @@
 #include "../xrRender/HW.h"
 #ifdef XR_DX12_BRIDGE
 #include "D3D12PresentBridge.h"
+extern u32 ps_ssfx_frame_generation;
 static void BridgeLog(const char* message) { Msg("%s", message); }
 #endif
 #include "../../xrEngine/XR_IOConsole.h"
@@ -596,10 +597,11 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 #ifdef XR_DX12_BRIDGE
     m_presentBridge = xr_new<D3D12PresentBridge>();
     R_CHK(m_presentBridge->Initialize(m_pFactory, m_pAdapter, pDevice, pContext, m_hWnd, sd,
-        Core.ParamsData.test(ECoreParams::dxgi_dbg), &BridgeLog));
+        Core.ParamsData.test(ECoreParams::dxgi_dbg), &BridgeLog, ps_ssfx_frame_generation == 1));
     m_pSwapChain = m_presentBridge->GetSwapChain();
     m_pSwapChain->AddRef();
-    Msg("[DX12 bridge] Active: SSS24 D3D11 renderer with plain D3D12 presentation (frame generation not yet enabled).");
+    Msg("[DX12 bridge] Active: SSS24 D3D11 rendering with %s D3D12 presentation.",
+        m_presentBridge->FsrReady() ? "FSR frame-generation" : "plain");
 #else
     R_CHK(m_pFactory->CreateSwapChainForHwnd(pDevice, m_hWnd, &sd, &sd_fullscreen, NULL, &m_pSwapChain));
 #endif

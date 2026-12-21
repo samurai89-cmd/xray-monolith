@@ -465,6 +465,10 @@ Fvector4 ps_ssfx_ice_color_close = { 0.6f, 0.9f, 1.0f, 1.0f };
 Fvector3 ps_ssfx_ice_color_far = { 1, 1, 1 };
 
 int ps_ssfx_reflex = 1;
+#ifdef XR_DX12_BRIDGE
+u32 ps_ssfx_frame_generation = 0;
+static xr_token ssfx_fg_token[] = {{"off", 0}, {"fsr", 1}, {nullptr, 0}};
+#endif
 Fvector3 ps_ssfx_sun_delay = { 0, 1, 2 };
 Fvector3 ps_ssfx_sun_resolution = { 1536, 2048, 2560 }; // 1024 1536 2048 2560 3072 4096
 float ps_ssfx_upscaler_sharp = 0.5;
@@ -1990,6 +1994,9 @@ void xrRender_initconsole()
 #if defined(USE_DX11)
 
     CMD3(CCC_NvReflex, "ssfx_reflex", &ps_r_nvreflex_token, nvreflex_token);
+#ifdef XR_DX12_BRIDGE
+    CMD3(CCC_Token, "ssfx_frame_generation", &ps_ssfx_frame_generation, ssfx_fg_token);
+#endif
 
     CMD3(CCC_DlssPreset_Mode, "ssfx_dlss_preset", &ps_r_dlsspreset_token, dlsspreset_token);
     CMD3(CCC_Upscaler_Qual, "ssfx_upscaler_resolution", &ps_r_upscaler_qual_token, upscaler_qual_token);

@@ -650,6 +650,10 @@
       <ExcludedFromBuild Condition="'$(Configuration)'!='Release-DX12'">true</ExcludedFromBuild>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\xrRenderDX10\FfxIntegration.cpp">
+      <ExcludedFromBuild Condition="'$(Configuration)'!='Release-DX12'">true</ExcludedFromBuild>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\xrRenderDX10\dx10ResourceManager_Resources.cpp" />
     <ClCompile Include="..\xrRenderDX10\dx10ResourceManager_Scripting.cpp" />
     <ClCompile Include="..\xrRenderDX10\dx10r_constants.cpp" />

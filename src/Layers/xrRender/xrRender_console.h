@@ -8,6 +8,9 @@ extern ECORE_API int trees_trunk_alphamask;
 extern ECORE_API int ps_ssfx_upscaler_automipmap;
 extern ECORE_API u32 ps_r_upscaler_qual_token;
 extern ECORE_API int ps_ssfx_reflex;
+#ifdef XR_DX12_BRIDGE
+extern u32 ps_ssfx_frame_generation;
+#endif
 extern ECORE_API Fvector3 ps_ssfx_sun_resolution;
 extern ECORE_API Fvector3 ps_ssfx_sun_delay;
 extern ECORE_API float ps_ssfx_upscaler_sharp;

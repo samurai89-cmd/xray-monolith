@@ -5,6 +5,14 @@
 #include "../xrRender/dxEnvironmentRender.h"
 
 #include "NGXWrapper.h"
+#ifdef XR_DX12_BRIDGE
+#include "../xrRenderDX10/D3D12PresentBridge.h"
+#include "../../xrEngine/IGame_Level.h"
+#include <cmath>
+extern u32 ps_ssfx_frame_generation;
+extern bool IsMainMenuActive();
+#endif
+
 
 #define STENCIL_CULL 0
 
@@ -688,6 +696,44 @@ void CRenderTarget::phase_combine()
             HW.pContext->CopyResource(RImplementation.Target->rt_tempzb->pSurface, zbuffer_res);
             zbuffer_res->Release();
 
+#ifdef XR_DX12_BRIDGE
+            // Before the upscaler and full-resolution HUD clear/reuse scene depth.
+            if (auto* bridge = HW.PresentationBridge(); bridge && bridge->FsrReady() &&
+                ps_ssfx_frame_generation == 1 && RImplementation.o.ssfx_motionvectors &&
+                Device.b_is_Active && !Device.Paused() && g_pGameLevel && !Device.dwPrecacheFrame &&
+                !IsMainMenuActive() && !Device.m_SecondViewport.IsSVPFrame() &&
+                !Device.m_SecondViewport.isCamReady)
+            {
+                SSS24FrameGenerationInputs fg{};
+                const auto jitter = Device.HaltonJittering[Device.dwFrame % 72];
+                // Binder applies positive clip-space Y; D3D pixel Y increases downwards.
+                fg.jitterX = jitter.x;
+                fg.jitterY = -jitter.y;
+                fg.frameTimeDelta = Device.fTimeDelta * 1000.f;
+                fg.cameraNear = -Device.mProject._43 / Device.mProject._33;
+                fg.cameraFar = -Device.mProject._43 / (Device.mProject._33 - 1.f);
+                fg.verticalFov = 2.f * atanf(1.f / Device.mProject._22);
+                const Fvector* vectors[]{&Device.vCameraPosition, &Device.vCameraTop, &Device.vCameraRight, &Device.vCameraDirection};
+                float* targets[]{fg.cameraPosition, fg.cameraUp, fg.cameraRight, fg.cameraForward};
+                for (int i = 0; i < 4; ++i) { targets[i][0] = vectors[i]->x; targets[i][1] = vectors[i]->y; targets[i][2] = vectors[i]->z; }
+                static u32 lastFrame = 0;
+                static Fvector lastPosition{}, lastDirection{};
+                static float lastFov = 0.f;
+                const u32 maxGap = Device.m_SecondViewport.IsSVPActive() ? Device.m_SecondViewport.GetSVPFrameDelay() : 1;
+                fg.reset = !lastFrame || Device.dwFrame <= lastFrame || Device.dwFrame - lastFrame > maxGap ||
+                    lastPosition.distance_to_sqr(Device.vCameraPosition) > 64.f ||
+                    lastDirection.dotproduct(Device.vCameraDirection) < .25f || _abs(lastFov - Device.fFOV) > 10.f;
+                if (SUCCEEDED(bridge->CaptureFsrScene(rt_tempzb->pSurface, rt_ssfx_motion_vectors->pSurface,
+                    Device.Real_Width, Device.Real_Height, fg)))
+                {
+                    lastFrame = Device.dwFrame;
+                    lastPosition = Device.vCameraPosition;
+                    lastDirection = Device.vCameraDirection;
+                    lastFov = Device.fFOV;
+                }
+            }
+#endif
+
             //phase_ssfx_upscale_prepare();
 
             switch (ps_ssfx_upscaler)
@@ -975,6 +1021,11 @@ void CRenderTarget::phase_combine()
 		PIX_EVENT_C(phase_pp, dx10_marker_post);
 		phase_pp();
 	}
+
+#ifdef XR_DX12_BRIDGE
+    if (auto* bridge = HW.PresentationBridge(); bridge && bridge->FsrReady() && ps_ssfx_frame_generation == 1)
+        bridge->CaptureFsrHudless();
+#endif
 
 	//	Re-adapt luminance
 	RCache.set_Stencil(FALSE);

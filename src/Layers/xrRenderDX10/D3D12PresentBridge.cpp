@@ -1,7 +1,11 @@
 // GPU sharing and presentation derived from the existing brodrigz/OGSR bridge.
-// This stage does not introduce any additional Streamline or FSR runtime.
+// SSS24 upscales on D3D11; the optional FFX2 runtime is DX12 frame generation only.
 #include "D3D12PresentBridge.h"
+#include "FfxIntegration.h"
+#include <algorithm>
+#include <cstring>
 #include <d3d12sdklayers.h>
+#include <d3dcompiler.h>
 #include <limits>
 #include <cstdio>
 namespace {
@@ -17,6 +21,9 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* resource, D3D12_RESOURCE_STATE
     return b;
 }
 }
+D3D12PresentBridge::D3D12PresentBridge() : m_ffx(std::make_unique<FfxApi>()) {}
+D3D12PresentBridge::~D3D12PresentBridge() { Shutdown(); }
+
 HRESULT D3D12PresentBridge::Check(HRESULT result, const char* stage)
 {
     if (FAILED(result) && m_logger) {
@@ -29,7 +36,7 @@ HRESULT D3D12PresentBridge::Check(HRESULT result, const char* stage)
 #define BRIDGE_CHECK(expression) do { const HRESULT r = Check((expression), #expression); if (FAILED(r)) return r; } while (false)
 HRESULT D3D12PresentBridge::Initialize(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* device11,
     ID3D11DeviceContext* context11, HWND window, const DXGI_SWAP_CHAIN_DESC1& desc, bool debug,
-    Logger logger)
+    Logger logger, bool requestFsr)
 {
     if (m_device12 || m_runtime) return E_UNEXPECTED;
     m_logger = logger;
@@ -77,8 +84,30 @@ HRESULT D3D12PresentBridge::Initialize(IDXGIFactory2* factory, IDXGIAdapter* ada
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreen{};
     fullscreen.Windowed = TRUE;
     ComPtr<IDXGISwapChain1> swapChain;
-    BRIDGE_CHECK(factory->CreateSwapChainForHwnd(m_queue.Get(), window, &m_desc, &fullscreen, nullptr, &swapChain));
+    if (requestFsr)
+    {
+        m_desc.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        if (!m_ffx->Load(m_logger, debug))
+        {
+            if (m_logger) m_logger(m_ffx->FailureStage());
+            m_fsrFailed = true;
+        }
+        else if (FAILED(CreateFsrSwapChain(factory, window, fullscreen, swapChain)))
+        {
+            m_fsrFailed = true;
+            if (m_fsrSwapChainContext) m_ffx->DestroyContext(&m_fsrSwapChainContext);
+            m_fsrSwapChainContext = nullptr;
+            swapChain.Reset();
+        }
+    }
+    if (!swapChain)
+        BRIDGE_CHECK(factory->CreateSwapChainForHwnd(m_queue.Get(), window, &m_desc, &fullscreen, nullptr, &swapChain));
     BRIDGE_CHECK(swapChain.As(&m_swapChain));
+    if (m_fsrSwapChainContext && FAILED(CreateFsrFrameGeneration()))
+    {
+        m_fsrFailed = true;
+        if (m_logger) m_logger("! [FSR FG] Context unavailable; presenting without generated frames.");
+    }
     BRIDGE_CHECK(CreateSurfaces());
     return S_OK;
 }
@@ -90,7 +119,7 @@ HRESULT D3D12PresentBridge::CreateSharedFence(ComPtr<ID3D12Fence>& fence12, ComP
     BRIDGE_CHECK(m_device11->OpenSharedFence(handle.value, IID_PPV_ARGS(&fence11)));
     return S_OK;
 }
-HRESULT D3D12PresentBridge::CreateSharedTexture(UINT width, UINT height, DXGI_FORMAT format, ComPtr<ID3D12Resource>& texture12, ComPtr<ID3D11Texture2D>& texture11)
+HRESULT D3D12PresentBridge::CreateSharedTexture(UINT width, UINT height, DXGI_FORMAT format, ComPtr<ID3D12Resource>& texture12, ComPtr<ID3D11Texture2D>& texture11, bool unorderedAccess)
 {
     texture11.Reset();
     texture12.Reset();
@@ -108,6 +137,7 @@ HRESULT D3D12PresentBridge::CreateSharedTexture(UINT width, UINT height, DXGI_FO
     // DX11 OpenSharedResource1 rejects these DX12 textures without it on the
     // supported interop path (E_INVALIDARG on RTX 4070).
     resource.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+    if (unorderedAccess) resource.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     BRIDGE_CHECK(m_device12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &resource,
         D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture12)));
     SharedHandle handle;
@@ -153,12 +183,28 @@ HRESULT D3D12PresentBridge::SubmitFrame()
     barriers[0] = Transition(slot.shared12.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     barriers[1] = Transition(slot.backBuffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
     slot.commands->ResourceBarrier(2, barriers);
+    // Prepare uses the same D3D12 list, after the queue waits for native DX11.
+    const bool generate = FsrReady() && slot.sceneCaptured && slot.hudlessCaptured;
+    m_fsrSubmitted = false;
+    bool fsrPrepareFailed = false;
+    if (m_fsrFrameGeneration && !m_fsrFailed)
+    {
+        fsrPrepareFailed = FAILED(ConfigureFsr(generate, slot));
+        m_fsrSubmitted = generate && !fsrPrepareFailed;
+    }
     BRIDGE_CHECK(slot.commands->Close());
     ID3D12CommandList* lists[]{slot.commands.Get()};
     m_queue->ExecuteCommandLists(1, lists);
     BRIDGE_CHECK(m_queue->Signal(m_finished12.Get(), serial));
     slot.finished = serial;
     m_submitted = true;
+    if (fsrPrepareFailed)
+    {
+        BRIDGE_CHECK(WaitIdle());
+        BRIDGE_CHECK(SetFsrOff());
+        m_fsrFailed = true;
+        if (m_logger) m_logger("! [FSR FG] Configure/prepare failed; generation disabled.");
+    }
     return S_OK;
 }
 HRESULT D3D12PresentBridge::WaitIdle()
@@ -202,6 +248,7 @@ HRESULT D3D12PresentBridge::AcquireFrame()
     const auto complete = m_finished12->GetCompletedValue();
     if (complete == (std::numeric_limits<UINT64>::max)()) return Check(DXGI_ERROR_DEVICE_REMOVED, "Acquire device removed");
     if (complete < value) BRIDGE_CHECK(m_context11->Wait(m_finished11.Get(), value));
+    m_slots[m_currentSlot].sceneCaptured = m_slots[m_currentSlot].hudlessCaptured = false;
     m_acquired = true;
     return S_OK;
 }
@@ -211,21 +258,39 @@ HRESULT D3D12PresentBridge::Present(UINT interval, UINT flags)
     if (flags & DXGI_PRESENT_TEST) return m_swapChain->Present(interval, flags);
     BRIDGE_CHECK(SubmitFrame());
     const HRESULT result = m_swapChain->Present(interval, flags);
+    HRESULT retired = S_OK;
+    if (m_fsrSwapChainContext)
+    {
+        // Synchronous interpolation work is queued during Present. Retire this
+        // slot after that work, not merely after the original color copy.
+        auto& slot = m_slots[m_currentSlot];
+        const UINT64 serial = ++m_serial;
+        retired = m_queue->Signal(m_finished12.Get(), serial);
+        if (SUCCEEDED(retired)) slot.finished = serial;
+        ++m_fsrFrameId;
+        m_resetHistory = !m_fsrSubmitted || FAILED(result);
+        m_fsrSubmitted = false;
+    }
     // Release slot ownership even if a display transition fails; reset drains the GPU.
     m_acquired = m_submitted = false;
     m_nextSlot = (m_currentSlot + 1) % UINT(m_slots.size());
-    return Check(result, "Present");
+    return Check(FAILED(retired) ? retired : result, "Present");
 }
 
 HRESULT D3D12PresentBridge::Resize(UINT width, UINT height, DXGI_FORMAT format, UINT flags)
 {
     if (!width || !height) return Check(E_INVALIDARG, "Zero-sized bridge resize");
+    if (m_fsrFrameGeneration) BRIDGE_CHECK(SetFsrOff());
     BRIDGE_CHECK(WaitIdle());
+    DestroyFsrFrameGeneration();
+    ReleaseCaptureState();
     m_slots.clear();
     m_acquired = m_submitted = false;
     m_currentSlot = m_nextSlot = 0;
     BRIDGE_CHECK(m_swapChain->ResizeBuffers(m_desc.BufferCount, width, height, format, flags));
     m_desc.Width = width; m_desc.Height = height; m_desc.Format = format; m_desc.Flags = flags;
+    if (m_fsrSwapChainContext && !m_fsrFailed && FAILED(CreateFsrFrameGeneration()))
+        m_fsrFailed = true;
     return CreateSurfaces();
 }
 
@@ -243,15 +308,346 @@ HRESULT D3D12PresentBridge::GetRenderTargetView(ID3D11RenderTargetView** view) c
     return m_currentSlot < m_slots.size() ? m_slots[m_currentSlot].view11.CopyTo(view) : E_UNEXPECTED;
 }
 
+
+// Adapted from the previous engine's capture conversion. Unlike SSS23, SSS24
+// uses a display-sized depth texture and render-sized velocity texture. Only
+// the top-left render rectangle is valid at the upscaling boundary.
+HRESULT D3D12PresentBridge::CreateSceneInputs(Slot& slot, UINT width, UINT height)
+{
+    if (slot.depthUAV && slot.motionUAV && slot.inputWidth == width && slot.inputHeight == height)
+        return S_OK;
+    BRIDGE_CHECK(WaitFor(m_finished12.Get(), slot.finished));
+    slot.sceneCaptured = false;
+    slot.depthUAV.Reset();
+    slot.motionUAV.Reset();
+    BRIDGE_CHECK(CreateSharedTexture(width, height, DXGI_FORMAT_R32_FLOAT, slot.depth12, slot.depth11, true));
+    BRIDGE_CHECK(CreateSharedTexture(width, height, DXGI_FORMAT_R16G16_FLOAT, slot.motion12, slot.motion11, true));
+    BRIDGE_CHECK(m_device11->CreateUnorderedAccessView(slot.depth11.Get(), nullptr, &slot.depthUAV));
+    BRIDGE_CHECK(m_device11->CreateUnorderedAccessView(slot.motion11.Get(), nullptr, &slot.motionUAV));
+    slot.inputWidth = width;
+    slot.inputHeight = height;
+    return S_OK;
+}
+
+HRESULT D3D12PresentBridge::ConvertSceneInputs(ID3D11Texture2D* depth, ID3D11Texture2D* motion, Slot& slot)
+{
+    if (!m_captureState)
+    {
+        const D3D_FEATURE_LEVEL level = m_device11->GetFeatureLevel();
+        D3D_FEATURE_LEVEL selected{};
+        BRIDGE_CHECK(m_device11->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION,
+            __uuidof(ID3D11Device), &selected, &m_captureState));
+    }
+    struct RestoreState
+    {
+        ID3D11DeviceContext1* context;
+        ComPtr<ID3DDeviceContextState> previous;
+        ~RestoreState()
+        {
+            context->ClearState();
+            context->SwapDeviceContextState(previous.Get(), nullptr);
+        }
+    } restore{m_context11.Get()};
+    m_context11->SwapDeviceContextState(m_captureState.Get(), &restore.previous);
+    m_context11->ClearState();
+
+    if (!m_captureShader)
+    {
+        // Preserve raw RG: SSS24 stores (currentUV - previousUV), before jitter.
+        // Streamline uses a -1 normalization, FSR/NGX use -render dimensions.
+        static constexpr char source[] = R"(
+Texture2D<float> sceneDepth : register(t0);
+Texture2D<float4> sceneMotion : register(t1);
+RWTexture2D<float> outDepth : register(u0);
+RWTexture2D<float2> outMotion : register(u1);
+[numthreads(8,8,1)] void main(uint3 p : SV_DispatchThreadID)
+{
+    uint w, h; outDepth.GetDimensions(w,h);
+    if (p.x < w && p.y < h) {
+        outDepth[p.xy] = sceneDepth.Load(int3(p.xy,0));
+        outMotion[p.xy] = sceneMotion.Load(int3(p.xy,0)).xy;
+    }
+})";
+        ComPtr<ID3DBlob> shader, errors;
+        const HRESULT hr = D3DCompile(source, sizeof(source)-1, "SSS24 FG input capture", nullptr, nullptr,
+            "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &shader, &errors);
+        if (FAILED(hr) && errors && m_logger)
+            m_logger(static_cast<const char*>(errors->GetBufferPointer()));
+        BRIDGE_CHECK(hr);
+        BRIDGE_CHECK(m_device11->CreateComputeShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr, &m_captureShader));
+    }
+
+    if (m_sourceDepth.Get() != depth || !m_depthSRV)
+    {
+        m_depthSRV.Reset(); m_sourceDepth.Reset(); m_depthCopy.Reset();
+        D3D11_TEXTURE2D_DESC d{};
+        depth->GetDesc(&d);
+        const bool copy = !(d.BindFlags & D3D11_BIND_SHADER_RESOURCE) || d.Format == DXGI_FORMAT_D24_UNORM_S8_UINT;
+        if (copy)
+        {
+            if (d.Format == DXGI_FORMAT_D24_UNORM_S8_UINT) d.Format = DXGI_FORMAT_R24G8_TYPELESS;
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            d.MiscFlags = d.CPUAccessFlags = 0;
+            d.Usage = D3D11_USAGE_DEFAULT;
+            BRIDGE_CHECK(m_device11->CreateTexture2D(&d, nullptr, &m_depthCopy));
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipLevels = 1;
+        view.Format = d.Format == DXGI_FORMAT_R24G8_TYPELESS ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS : DXGI_FORMAT_R32_FLOAT;
+        BRIDGE_CHECK(m_device11->CreateShaderResourceView(copy ? m_depthCopy.Get() : depth, &view, &m_depthSRV));
+        m_sourceDepth = depth;
+    }
+    if (m_depthCopy) m_context11->CopyResource(m_depthCopy.Get(), depth);
+    if (m_sourceMotion.Get() != motion || !m_motionSRV)
+    {
+        m_motionSRV.Reset(); m_sourceMotion.Reset();
+        BRIDGE_CHECK(m_device11->CreateShaderResourceView(motion, nullptr, &m_motionSRV));
+        m_sourceMotion = motion;
+    }
+
+    ID3D11ShaderResourceView* srvs[]{m_depthSRV.Get(), m_motionSRV.Get()};
+    ID3D11UnorderedAccessView* uavs[]{slot.depthUAV.Get(), slot.motionUAV.Get()};
+    m_context11->CSSetShader(m_captureShader.Get(), nullptr, 0);
+    m_context11->CSSetShaderResources(0, 2, srvs);
+    m_context11->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+    m_context11->Dispatch((slot.inputWidth + 7) / 8, (slot.inputHeight + 7) / 8, 1);
+    return S_OK;
+}
+
+HRESULT D3D12PresentBridge::CaptureSceneInputs(ID3D11Resource* depth, ID3D11Resource* motion, UINT width, UINT height)
+{
+    if (!m_acquired || m_submitted || !width || !height || !depth || !motion)
+        return Check(E_INVALIDARG, "Invalid SSS24 scene capture");
+    auto& slot = m_slots[m_currentSlot];
+    // Do not accidentally hand consumers data from a failed capture.
+    slot.sceneCaptured = false;
+    ComPtr<ID3D11Texture2D> d, m;
+    BRIDGE_CHECK(depth->QueryInterface(IID_PPV_ARGS(&d)));
+    BRIDGE_CHECK(motion->QueryInterface(IID_PPV_ARGS(&m)));
+    D3D11_TEXTURE2D_DESC dd{}, mm{};
+    d->GetDesc(&dd); m->GetDesc(&mm);
+    if (dd.Width < width || dd.Height < height || mm.Width != width || mm.Height != height ||
+        dd.SampleDesc.Count != 1 || mm.SampleDesc.Count != 1 || dd.ArraySize != 1 || mm.ArraySize != 1 ||
+        dd.MipLevels != 1 || mm.MipLevels != 1 ||
+        !(mm.BindFlags & D3D11_BIND_SHADER_RESOURCE) || mm.Format != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+        (dd.Format != DXGI_FORMAT_D24_UNORM_S8_UINT && dd.Format != DXGI_FORMAT_R24G8_TYPELESS &&
+         dd.Format != DXGI_FORMAT_R32_TYPELESS && dd.Format != DXGI_FORMAT_R32_FLOAT))
+        return Check(E_INVALIDARG, "Incompatible SSS24 scene input dimensions or format");
+    BRIDGE_CHECK(CreateSceneInputs(slot, width, height));
+    BRIDGE_CHECK(ConvertSceneInputs(d.Get(), m.Get(), slot));
+    slot.sceneCaptured = true;
+    return S_OK;
+}
+
+ID3D12Resource* D3D12PresentBridge::CapturedDepth() const
+{
+    return m_currentSlot < m_slots.size() && m_slots[m_currentSlot].sceneCaptured ? m_slots[m_currentSlot].depth12.Get() : nullptr;
+}
+
+ID3D12Resource* D3D12PresentBridge::CapturedMotion() const
+{
+    return m_currentSlot < m_slots.size() && m_slots[m_currentSlot].sceneCaptured ? m_slots[m_currentSlot].motion12.Get() : nullptr;
+}
+
+void D3D12PresentBridge::ReleaseCaptureState()
+{
+    m_depthSRV.Reset(); m_motionSRV.Reset();
+    m_sourceDepth.Reset(); m_sourceMotion.Reset(); m_depthCopy.Reset();
+    m_captureShader.Reset(); m_captureState.Reset();
+}
+
+HRESULT D3D12PresentBridge::CreateFsrSwapChain(IDXGIFactory2* factory, HWND window,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC& fullscreen, ComPtr<IDXGISwapChain1>& swapChain)
+{
+    ffxCreateContextDescFrameGenerationSwapChainVersionDX12 version{};
+    version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_DX12;
+    version.version = FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION;
+    DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreenDesc = fullscreen;
+    IDXGISwapChain4* created{};
+    ffxCreateContextDescFrameGenerationSwapChainForHwndDX12 create{};
+    create.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_FOR_HWND_DX12;
+    create.header.pNext = &version.header;
+    create.swapchain = &created;
+    create.hwnd = window;
+    create.desc = &m_desc;
+    create.fullscreenDesc = &fullscreenDesc;
+    create.dxgiFactory = factory;
+    create.gameQueue = m_queue.Get();
+    const auto result = m_ffx->CreateContext(&m_fsrSwapChainContext, &create.header);
+    if (result != FFX_API_RETURN_OK || !created)
+    {
+        if (m_fsrSwapChainContext) m_ffx->DestroyContext(&m_fsrSwapChainContext);
+        if (created) created->Release();
+        m_fsrSwapChainContext = nullptr;
+        char message[160]{};
+        snprintf(message, sizeof(message), "! [FSR FG] Swapchain creation failed (FFX return %u).", unsigned(result));
+        if (m_logger) m_logger(message);
+        return Check(E_FAIL, "Create AMD FSR frame-generation swapchain");
+    }
+    swapChain.Attach(created);
+    return S_OK;
+}
+
+HRESULT D3D12PresentBridge::CreateFsrFrameGeneration()
+{
+    DestroyFsrFrameGeneration();
+    ffxCreateBackendDX12Desc backend{};
+    backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+    backend.device = m_device12.Get();
+    ffxCreateContextDescFrameGenerationVersion version{};
+    version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
+    version.header.pNext = &backend.header;
+    version.version = FFX_FRAMEGENERATION_VERSION;
+    ffxCreateContextDescFrameGeneration create{};
+    create.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
+    create.header.pNext = &version.header;
+    // HDR10 output is PQ-encoded R10G10B10A2; SDR output is R8G8B8A8.
+    create.flags = m_desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM ? FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE : 0;
+    create.displaySize = {m_desc.Width, m_desc.Height};
+    create.maxRenderSize = {m_desc.Width, m_desc.Height};
+    create.backBufferFormat = ffxApiGetSurfaceFormatDX12(m_desc.Format);
+    const auto result = m_ffx->CreateContext(&m_fsrFrameGeneration, &create.header);
+    if (result != FFX_API_RETURN_OK)
+    {
+        if (m_fsrFrameGeneration) m_ffx->DestroyContext(&m_fsrFrameGeneration);
+        m_fsrFrameGeneration = nullptr;
+        char message[160]{};
+        snprintf(message, sizeof(message), "! [FSR FG] Frame generation context failed (FFX return %u).", unsigned(result));
+        if (m_logger) m_logger(message);
+        return Check(E_FAIL, "Create AMD FSR frame-generation context");
+    }
+    const std::string version_name = m_ffx->ProviderVersion(&m_fsrFrameGeneration);
+    if (m_logger)
+    {
+        char message[256]{};
+        snprintf(message, sizeof(message), "[FSR FG] Frame generation provider %s at %ux%u (4.x requires Windows 11 and Radeon RX 9000; other systems use the 3.1 runtime).",
+            version_name.c_str(), m_desc.Width, m_desc.Height);
+        m_logger(message);
+    }
+    m_resetHistory = true;
+    return S_OK;
+}
+
+void D3D12PresentBridge::DestroyFsrFrameGeneration()
+{
+    if (!m_fsrFrameGeneration) return;
+    // Disabling waits for the proxy swapchain's interpolation/UI work that references
+    // the context's resources. Required before destruction.
+    ffxConfigureDescFrameGeneration off{};
+    off.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+    off.swapChain = m_swapChain.Get();
+    off.frameGenerationEnabled = false;
+    off.frameID = m_fsrFrameId;
+    m_ffx->Configure(&m_fsrFrameGeneration, &off.header);
+    m_ffx->DestroyContext(&m_fsrFrameGeneration);
+    m_fsrFrameGeneration = nullptr;
+}
+
+uint32_t D3D12PresentBridge::FsrGenerateCallback(ffxDispatchDescFrameGeneration* params, void* user)
+{
+    auto* bridge = static_cast<D3D12PresentBridge*>(user);
+    return bridge->m_ffx->Dispatch(&bridge->m_fsrFrameGeneration, &params->header);
+}
+
+HRESULT D3D12PresentBridge::ConfigureFsr(bool generate, Slot& slot)
+{
+    // Required call order: configure, prepare, then generation from Present.
+    ffxConfigureDescFrameGeneration config{};
+    config.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+    config.swapChain = m_swapChain.Get();
+    config.frameGenerationCallback = &D3D12PresentBridge::FsrGenerateCallback;
+    config.frameGenerationCallbackUserContext = this;
+    config.frameGenerationEnabled = generate;
+    // Synchronous generation on the presentation queue: the existing retirement
+    // signal after Present then also covers the HUD-less and prepare inputs.
+    config.allowAsyncWorkloads = false;
+    if (generate) config.HUDLessColor = ffxApiGetResourceDX12(slot.hudless12.Get(), FFX_API_RESOURCE_STATE_COMMON);
+    config.generationRect = {0, 0, int32_t(m_desc.Width), int32_t(m_desc.Height)};
+    config.frameID = m_fsrFrameId;
+    if (m_ffx->Configure(&m_fsrFrameGeneration, &config.header) != FFX_API_RETURN_OK) return E_FAIL;
+    if (!generate) return S_OK;
+
+    ffxDispatchDescFrameGenerationPrepareV2 prepare{};
+    prepare.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;
+    prepare.frameID = m_fsrFrameId;
+    prepare.commandList = slot.commands.Get();
+    prepare.renderSize = {slot.inputWidth, slot.inputHeight};
+    prepare.jitterOffset = {m_fsrInputs.jitterX, m_fsrInputs.jitterY};
+    // FSR wants current->previous pixels; inputs describe the UV conversion.
+    prepare.motionVectorScale = {-float(slot.inputWidth), -float(slot.inputHeight)};
+    prepare.frameTimeDelta = (std::max)(m_fsrInputs.frameTimeDelta, 0.1f);
+    prepare.reset = m_fsrInputs.reset || m_resetHistory;
+    prepare.cameraNear = m_fsrInputs.cameraNear;
+    prepare.cameraFar = m_fsrInputs.cameraFar;
+    prepare.cameraFovAngleVertical = m_fsrInputs.verticalFov;
+    prepare.viewSpaceToMetersFactor = 1.0f;
+    prepare.depth = ffxApiGetResourceDX12(slot.depth12.Get(), FFX_API_RESOURCE_STATE_COMMON);
+    prepare.motionVectors = ffxApiGetResourceDX12(slot.motion12.Get(), FFX_API_RESOURCE_STATE_COMMON);
+    memcpy(prepare.cameraPosition, m_fsrInputs.cameraPosition, sizeof(prepare.cameraPosition));
+    memcpy(prepare.cameraUp, m_fsrInputs.cameraUp, sizeof(prepare.cameraUp));
+    memcpy(prepare.cameraRight, m_fsrInputs.cameraRight, sizeof(prepare.cameraRight));
+    memcpy(prepare.cameraForward, m_fsrInputs.cameraForward, sizeof(prepare.cameraForward));
+    return m_ffx->Dispatch(&m_fsrFrameGeneration, &prepare.header) == FFX_API_RETURN_OK ? S_OK : E_FAIL;
+}
+
+
+HRESULT D3D12PresentBridge::SetFsrOff()
+{
+    if (!m_fsrFrameGeneration) return S_OK;
+    ffxConfigureDescFrameGeneration off{};
+    off.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+    off.swapChain = m_swapChain.Get();
+    off.frameID = m_fsrFrameId;
+    off.frameGenerationEnabled = false;
+    return Check(m_ffx->Configure(&m_fsrFrameGeneration, &off.header) == FFX_API_RETURN_OK ? S_OK : E_FAIL, "Disable FSR frame generation");
+}
+
+HRESULT D3D12PresentBridge::CaptureFsrScene(ID3D11Resource* depth, ID3D11Resource* motion, UINT width, UINT height, const SSS24FrameGenerationInputs& inputs)
+{
+    if (!FsrReady()) return S_FALSE;
+    const HRESULT hr = CaptureSceneInputs(depth, motion, width, height);
+    if (FAILED(hr)) { m_resetHistory = true; return hr; }
+    m_fsrInputs = inputs;
+    return S_OK;
+}
+
+HRESULT D3D12PresentBridge::CaptureFsrHudless()
+{
+    if (!FsrReady() || !m_acquired || m_submitted) return S_FALSE;
+    auto& slot = m_slots[m_currentSlot];
+    slot.hudlessCaptured = false;
+    if (!slot.sceneCaptured) return S_FALSE;
+    if (!slot.hudless11)
+        BRIDGE_CHECK(CreateSharedTexture(m_desc.Width, m_desc.Height, m_desc.Format, slot.hudless12, slot.hudless11));
+    // Unbind the presentation surface before copying. Restore the engine cache.
+    ComPtr<ID3DDeviceContextState> previous;
+    m_context11->SwapDeviceContextState(m_captureState.Get(), &previous);
+    m_context11->ClearState();
+    m_context11->CopyResource(slot.hudless11.Get(), slot.shared11.Get());
+    m_context11->SwapDeviceContextState(previous.Get(), nullptr);
+    slot.hudlessCaptured = true;
+    return S_OK;
+}
+
 void D3D12PresentBridge::Shutdown()
 {
+    if (m_fsrFrameGeneration) SetFsrOff();
     WaitIdle();
+    DestroyFsrFrameGeneration();
+    if (m_fsrSwapChainContext)
+    {
+        m_ffx->DestroyContext(&m_fsrSwapChainContext);
+        m_fsrSwapChainContext = nullptr;
+    }
+    ReleaseCaptureState();
     m_slots.clear();
     m_swapChain.Reset();
     m_ready11.Reset(); m_finished11.Reset();
     m_context11.Reset(); m_device11.Reset();
     m_ready12.Reset(); m_finished12.Reset();
     m_queue.Reset(); m_device12.Reset();
+    if (m_ffx) m_ffx->Unload();
     if (m_fenceEvent) CloseHandle(m_fenceEvent);
     if (m_runtime) FreeLibrary(m_runtime);
     m_fenceEvent = nullptr; m_runtime = nullptr;
