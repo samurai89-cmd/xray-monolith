@@ -653,14 +653,17 @@
     <ClCompile Include="..\xrRenderDX10\D3D12PresentBridge.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)'!='Release-DX12'">true</ExcludedFromBuild>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="..\xrRenderDX10\StreamlineIntegration.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)'!='Release-DX12'">true</ExcludedFromBuild>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="..\xrRenderDX10\FfxIntegration.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)'!='Release-DX12'">true</ExcludedFromBuild>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="..\xrRenderDX10\dx10ResourceManager_Resources.cpp" />
     <ClCompile Include="..\xrRenderDX10\dx10ResourceManager_Scripting.cpp" />
@@ -840,6 +843,7 @@
     <ClCompile Include="Dlss\DlssD3D11.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)'!='Release-DX12'">true</ExcludedFromBuild>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="r2_test_hw.cpp" />
     <ClCompile Include="r4.cpp" />

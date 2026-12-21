@@ -21,6 +21,9 @@
 #include "D3DX10Core.h"
 
 #include "NGXWrapper.h"
+#ifdef XR_DX12_BRIDGE
+#include "../xrRenderDX10/D3D12PresentBridge.h"
+#endif
 #include "FSR3Wrapper.h"
 #include "sl.h"
 #include "sl_reflex.h"
@@ -543,6 +546,12 @@ void CRender::create()
         Device.HaltonJittering[iter].y = (Halton_Seq(iter + 1, 3) - 0.5f);
     }
     
+#ifdef XR_DX12_BRIDGE
+    // Even without upscaling, a DLSS-G-selected bridge owns Streamline and
+    // Reflex. Never send stock D3D11 frame-token calls to a second instance.
+    if (auto* bridge = HW.PresentationBridge(); bridge && bridge->DlssRequested())
+        g_SLWrapper.SL_Init();
+#endif
     if (o.ssfx_core && o.dx10_msaa == 0)
     {
         g_SLWrapper.SL_Init();

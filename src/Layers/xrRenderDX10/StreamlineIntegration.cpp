@@ -204,7 +204,7 @@ bool StreamlineIntegration::BeginFrame(UINT frameLimitUs, unsigned reflexMode)
         m_frameLimitUs = frameLimitUs;
         m_reflexMode = reflexMode;
     }
-    if (!Check(m_slGetNewFrameToken(m_frame, nullptr), "Frame token") || !m_frame) return false;
+    if (!Check(m_slGetNewFrameToken(m_frame, nullptr), "Frame token") || !m_frame) { m_frame = nullptr; return false; }
     if (reflexMode && !Check(m_slReflexSleep(*m_frame), "Reflex sleep")) { m_frame = nullptr; return false; }
     Marker(sl_fg::PCLMarker::eSimulationStart);
     return true;

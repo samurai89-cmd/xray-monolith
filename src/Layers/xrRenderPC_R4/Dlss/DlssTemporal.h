@@ -32,8 +32,8 @@ struct Offset { float x = 0, y = 0; };
 constexpr float UltraQualityRatio = 1.3f;
 inline Size ScaledRender(Size display, float ratio)
 {
-    return {std::max(1u, unsigned(std::lround(display.width / ratio))),
-        std::max(1u, unsigned(std::lround(display.height / ratio)))};
+    return {(std::max)(1u, unsigned(std::lround(display.width / ratio))),
+        (std::max)(1u, unsigned(std::lround(display.height / ratio)))};
 }
 
 inline float Halton(unsigned index, unsigned base)

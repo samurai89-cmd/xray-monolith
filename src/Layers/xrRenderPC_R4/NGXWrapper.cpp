@@ -43,6 +43,7 @@ static sl::ViewportHandle m_viewport{ 0 };
 void SLWrapper::SL_Init()
 {
 #ifdef XR_DX12_BRIDGE
+    if (m_nativeDlss) return;
     if (auto* bridge = HW.PresentationBridge(); bridge && bridge->DlssRequested())
     {
         m_nativeDlss = true;
@@ -297,7 +298,7 @@ void SLWrapper::SL_DLSS_Evaluate()
         else
         {
             const FLOAT black[4]{};
-            HW.pContext->ClearRenderTargetView(target->rt_sceneAA->pRT, black);
+            if (target->rt_sceneAA->pRT) HW.pContext->ClearRenderTargetView(target->rt_sceneAA->pRT, black);
         }
         return;
     }
