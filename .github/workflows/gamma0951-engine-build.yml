@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: gamma0951-engine-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   SOLUTION_FILE_PATH: src/engine-vs2026.sln
@@ -44,6 +44,29 @@ jobs:
       with:
         msbuild-architecture: "x64"
         vs-version: '[18.0, 19.0)'
+
+    - name: Generate missing Streamline import library
+      shell: pwsh
+      run: |
+        $sdk = Resolve-Path -LiteralPath 'src/3rd party/streamline-sdk-v2.11.1'
+        $dll = Get-Item -LiteralPath 'src/lib/sl.interposer.dll'
+        $def = Join-Path $sdk 'source/core/sl.interposer/exports.def'
+        $libDir = Join-Path $sdk 'lib/x64'
+        New-Item -ItemType Directory -Path $libDir -Force | Out-Null
+        $lib = Join-Path $libDir 'sl.interposer.lib'
+        # The checked-in SDK definition and runtime contain the same 262 named exports.
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+        $vs = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (!$vs) { throw 'VS 2026 C++ tools not found' }
+        $tools = Get-ChildItem -LiteralPath (Join-Path $vs 'VC/Tools/MSVC') -Directory | Sort-Object { [version]$_.Name } -Descending
+        $libtool = $tools | ForEach-Object { Join-Path $_.FullName 'bin/Hostx64/x64/lib.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (!$libtool) { throw 'MSVC lib.exe not found' }
+        $namedDef = Join-Path $env:RUNNER_TEMP 'sl.interposer.def'
+        @('LIBRARY sl.interposer.dll', (Get-Content -LiteralPath $def -Raw)) | Set-Content -LiteralPath $namedDef -Encoding ascii
+        & $libtool /NOLOGO /MACHINE:X64 "/DEF:$namedDef" "/OUT:$lib"
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $lib)) { throw 'Streamline import library generation failed' }
+        Write-Host "Streamline runtime: $($dll.VersionInfo.FileVersion)"
+        Get-FileHash -Algorithm SHA256 -LiteralPath $dll.FullName, $lib
 
     - name: Build ${{ matrix.buildconf }}
       run: msbuild /p:Configuration=${{ matrix.buildconf }} ${{ env.SOLUTION_FILE_PATH }}
