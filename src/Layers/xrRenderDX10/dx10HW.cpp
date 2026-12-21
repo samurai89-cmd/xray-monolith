@@ -567,14 +567,16 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     // create device
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    R_CHK(D3D11CreateDevice(
 #ifdef XR_DX12_BRIDGE
-        m_pAdapter,
-        D3D_DRIVER_TYPE_UNKNOWN,
+    IDXGIAdapter* const renderAdapter = m_pAdapter;
+    const D3D_DRIVER_TYPE driverType = D3D_DRIVER_TYPE_UNKNOWN;
 #else
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
+    IDXGIAdapter* const renderAdapter = nullptr;
+    const D3D_DRIVER_TYPE driverType = D3D_DRIVER_TYPE_HARDWARE;
 #endif
+    R_CHK(D3D11CreateDevice(
+        renderAdapter,
+        driverType,
         nullptr,
         create_device_flags,
         pFeatureLevels,
