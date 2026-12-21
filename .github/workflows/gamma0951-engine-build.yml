@@ -79,7 +79,12 @@ jobs:
         if (!(Test-Path -LiteralPath $path)) { throw "Expected executable missing: $path" }
         $binary = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path))
         if (!$binary.Contains('has no bones (not a skeletal model)')) { throw "Missing attachment safeguard" }
-        if ('${{ matrix.buildconf }}' -eq 'DX12' -and !$binary.Contains('Presentation rebuilt after')) { throw "Missing DX12 Present recovery" }
+        if ('${{ matrix.buildconf }}' -eq 'DX12') {
+          if (!$binary.Contains('Presentation rebuilt after')) { throw "Missing DX12 Present recovery" }
+          if (!$binary.Contains('[SSS24 native DLSS]')) { throw "Missing DLSS native SR integration" }
+          if (!$binary.Contains('[FSR FG]')) { throw "Missing FSR frame generation integration" }
+          if (!$binary.Contains('[DLSS FG]')) { throw "Missing DLSS frame generation integration" }
+        }
         Get-FileHash -Algorithm SHA256 -LiteralPath $path
     - name: Upload exe
       uses: actions/upload-artifact@v4.6.0
@@ -133,7 +138,7 @@ jobs:
         new-item -path "$root/Anomaly/db/mods" -itemtype directory -force | out-null
         copy-item -path "./parts/*_exe/*.exe" -destination "$root/Anomaly/bin" -force
         copy-item -path "./parts/gamedata/${{ env.PACK_GAMEDATA_NAME }}" -destination "$root/Anomaly/db/mods" -force
-        @('DEVELOPMENT BUILD ONLY', 'SSS24 stock upscaling; DX12 presentation and Present recovery; experimental FSR frame generation (off by default).', 'FSR FG requires the compatible signed AMD FFX2 runtime beside the executable. DLSS-G not integrated. Do not install old compatibility FOMOD.') | Set-Content -Path "$root/DEVELOPMENT_STATUS.txt"
+        @('DEVELOPMENT BUILD ONLY', 'SSS24 shader/upscaler controls; DX12 presentation and Present recovery; experimental FSR and DLSS frame generation (off by default).', 'FSR FG requires compatible signed AMD FFX2 runtime beside the executable. DLSS-G requires signed Streamline 2.14 runtime in bin/streamline and native NGX DLSS beside exe; stock SSS24 runtime remains in bin. Select ssfx_frame_generation fsr or dlss, save config and restart the game. Runtime tests pending. Do not install old compatibility FOMOD.') | Set-Content -Path "$root/DEVELOPMENT_STATUS.txt"
         Get-ChildItem -Path $root -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
 
     - name: Upload bundle

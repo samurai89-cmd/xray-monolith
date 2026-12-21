@@ -253,6 +253,16 @@ bool D3D11Backend::Evaluate(const Frame& frame)
     return true;
 }
 
+void D3D11Backend::CopyOutput(ID3D11Texture2D* destination)
+{
+    if (!Ready() || !destination) return;
+    ComPtr<ID3DDeviceContextState> previous;
+    m_context->SwapDeviceContextState(m_state.Get(), &previous);
+    m_context->ClearState();
+    m_context->CopyResource(destination, m_output.Get());
+    m_context->SwapDeviceContextState(previous.Get(), nullptr);
+}
+
 void D3D11Backend::ReleaseFeature()
 {
     if (m_feature) Check(NVSDK_NGX_D3D11_ReleaseFeature(m_feature), "DLSS feature release");

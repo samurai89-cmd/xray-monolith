@@ -596,12 +596,21 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     // create swapchain
 #ifdef XR_DX12_BRIDGE
     m_presentBridge = xr_new<D3D12PresentBridge>();
-    R_CHK(m_presentBridge->Initialize(m_pFactory, m_pAdapter, pDevice, pContext, m_hWnd, sd,
-        Core.ParamsData.test(ECoreParams::dxgi_dbg), &BridgeLog, ps_ssfx_frame_generation == 1));
+    HRESULT bridgeResult = m_presentBridge->Initialize(m_pFactory, m_pAdapter, pDevice, pContext, m_hWnd, sd,
+        Core.ParamsData.test(ECoreParams::dxgi_dbg), &BridgeLog, ps_ssfx_frame_generation);
+    if (FAILED(bridgeResult) && ps_ssfx_frame_generation == 2)
+    {
+        Msg("! [DLSS FG] Bridge initialization failed, retrying plain presentation with native NGX (no second Streamline session).");
+        xr_delete(m_presentBridge);
+        m_presentBridge = xr_new<D3D12PresentBridge>();
+        bridgeResult = m_presentBridge->Initialize(m_pFactory, m_pAdapter, pDevice, pContext, m_hWnd, sd,
+            Core.ParamsData.test(ECoreParams::dxgi_dbg), &BridgeLog, 3);
+    }
+    R_CHK(bridgeResult);
     m_pSwapChain = m_presentBridge->GetSwapChain();
     m_pSwapChain->AddRef();
     Msg("[DX12 bridge] Active: SSS24 D3D11 rendering with %s D3D12 presentation.",
-        m_presentBridge->FsrReady() ? "FSR frame-generation" : "plain");
+        m_presentBridge->FsrReady() ? "FSR frame-generation" : m_presentBridge->DlssReady() ? "DLSS frame-generation" : "plain");
 #else
     R_CHK(m_pFactory->CreateSwapChainForHwnd(pDevice, m_hWnd, &sd, &sd_fullscreen, NULL, &m_pSwapChain));
 #endif

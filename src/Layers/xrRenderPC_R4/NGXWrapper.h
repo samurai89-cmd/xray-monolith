@@ -11,6 +11,11 @@ class SLWrapper
         void SL_DLSS_Evaluate();
         
         void SL_Shutdown();
+#ifdef XR_DX12_BRIDGE
+        bool UsesNativeDLSS() const { return m_nativeDlss; }
+        void BeginBridgeFrame();
+        void EndBridgeSimulation();
+#endif
 
         ~SLWrapper();
 
@@ -61,6 +66,9 @@ class SLWrapper
         //NVSDK_NGX_Parameter* m_ngxParameters = nullptr;
         //NVSDK_NGX_Handle* m_dlssFeature = nullptr;
     
+#ifdef XR_DX12_BRIDGE
+        bool m_nativeDlss = false;
+#endif
         bool m_SLInit = false;
         bool m_bDlssInit = false;
         bool m_bReflexInit = false;

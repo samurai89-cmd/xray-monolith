@@ -698,8 +698,8 @@ void CRenderTarget::phase_combine()
 
 #ifdef XR_DX12_BRIDGE
             // Before the upscaler and full-resolution HUD clear/reuse scene depth.
-            if (auto* bridge = HW.PresentationBridge(); bridge && bridge->FsrReady() &&
-                ps_ssfx_frame_generation == 1 && RImplementation.o.ssfx_motionvectors &&
+            if (auto* bridge = HW.PresentationBridge(); bridge && bridge->GenerationReady() &&
+                ((ps_ssfx_frame_generation == 1 && bridge->FsrReady()) || (ps_ssfx_frame_generation == 2 && bridge->DlssReady())) && RImplementation.o.ssfx_motionvectors &&
                 Device.b_is_Active && !Device.Paused() && g_pGameLevel && !Device.dwPrecacheFrame &&
                 !IsMainMenuActive() && !Device.m_SecondViewport.IsSVPFrame() &&
                 !Device.m_SecondViewport.isCamReady)
@@ -719,13 +719,25 @@ void CRenderTarget::phase_combine()
                 static u32 lastFrame = 0;
                 static Fvector lastPosition{}, lastDirection{};
                 static float lastFov = 0.f;
+                static Fmatrix lastTransform{};
                 const u32 maxGap = Device.m_SecondViewport.IsSVPActive() ? Device.m_SecondViewport.GetSVPFrameDelay() : 1;
                 fg.reset = !lastFrame || Device.dwFrame <= lastFrame || Device.dwFrame - lastFrame > maxGap ||
                     lastPosition.distance_to_sqr(Device.vCameraPosition) > 64.f ||
                     lastDirection.dotproduct(Device.vCameraDirection) < .25f || _abs(lastFov - Device.fFOV) > 10.f;
+                fg.aspectRatio = Device.mProject._22 / Device.mProject._11;
+                Fmatrix inverseProjection, inverseCurrent, clipToPrevious, previousToClip;
+                D3DXMatrixInverse((D3DXMATRIX*)&inverseProjection, nullptr, (D3DXMATRIX*)&Device.mProject);
+                D3DXMatrixInverse((D3DXMATRIX*)&inverseCurrent, nullptr, (D3DXMATRIX*)&Device.mFullTransform);
+                clipToPrevious.mul(fg.reset ? Device.mFullTransform : lastTransform, inverseCurrent);
+                D3DXMatrixInverse((D3DXMATRIX*)&previousToClip, nullptr, (D3DXMATRIX*)&clipToPrevious);
+                memcpy(fg.viewToClip, &Device.mProject, sizeof(fg.viewToClip));
+                memcpy(fg.clipToView, &inverseProjection, sizeof(fg.clipToView));
+                memcpy(fg.clipToPrevClip, &clipToPrevious, sizeof(fg.clipToPrevClip));
+                memcpy(fg.prevClipToClip, &previousToClip, sizeof(fg.prevClipToClip));
                 if (SUCCEEDED(bridge->CaptureFsrScene(rt_tempzb->pSurface, rt_ssfx_motion_vectors->pSurface,
                     Device.Real_Width, Device.Real_Height, fg)))
                 {
+                    lastTransform = Device.mFullTransform;
                     lastFrame = Device.dwFrame;
                     lastPosition = Device.vCameraPosition;
                     lastDirection = Device.vCameraDirection;
@@ -1023,7 +1035,7 @@ void CRenderTarget::phase_combine()
 	}
 
 #ifdef XR_DX12_BRIDGE
-    if (auto* bridge = HW.PresentationBridge(); bridge && bridge->FsrReady() && ps_ssfx_frame_generation == 1)
+    if (auto* bridge = HW.PresentationBridge(); bridge && bridge->GenerationReady() && ps_ssfx_frame_generation != 0)
         bridge->CaptureFsrHudless();
 #endif
 

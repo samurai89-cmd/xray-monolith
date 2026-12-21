@@ -2,6 +2,8 @@
 // SSS24 upscales on D3D11; the optional FFX2 runtime is DX12 frame generation only.
 #include "D3D12PresentBridge.h"
 #include "FfxIntegration.h"
+#include "StreamlineIntegration.h"
+#include <iterator>
 #include <algorithm>
 #include <cstring>
 #include <d3d12sdklayers.h>
@@ -21,7 +23,7 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* resource, D3D12_RESOURCE_STATE
     return b;
 }
 }
-D3D12PresentBridge::D3D12PresentBridge() : m_ffx(std::make_unique<FfxApi>()) {}
+D3D12PresentBridge::D3D12PresentBridge() : m_ffx(std::make_unique<FfxApi>()), m_streamline(std::make_unique<StreamlineIntegration>()) {}
 D3D12PresentBridge::~D3D12PresentBridge() { Shutdown(); }
 
 HRESULT D3D12PresentBridge::Check(HRESULT result, const char* stage)
@@ -36,10 +38,12 @@ HRESULT D3D12PresentBridge::Check(HRESULT result, const char* stage)
 #define BRIDGE_CHECK(expression) do { const HRESULT r = Check((expression), #expression); if (FAILED(r)) return r; } while (false)
 HRESULT D3D12PresentBridge::Initialize(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* device11,
     ID3D11DeviceContext* context11, HWND window, const DXGI_SWAP_CHAIN_DESC1& desc, bool debug,
-    Logger logger, bool requestFsr)
+    Logger logger, unsigned generationMode)
 {
     if (m_device12 || m_runtime) return E_UNEXPECTED;
     m_logger = logger;
+    m_dlssRequested = generationMode >= 2;
+    m_dlssFailed = generationMode == 3; // native-only recovery: never reinitialize Streamline
     if (!factory || !adapter || !device11 || !context11 || !window || desc.BufferCount < 2 || !desc.Width || !desc.Height || desc.SampleDesc.Count != 1 || desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD)
         return Check(E_INVALIDARG, "Initialize arguments");
     if (context11->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
@@ -70,10 +74,36 @@ HRESULT D3D12PresentBridge::Initialize(IDXGIFactory2* factory, IDXGIAdapter* ada
         BRIDGE_CHECK(getDebug(IID_PPV_ARGS(&layer)));
         layer->EnableDebugLayer();
     }
+    if (m_dlssRequested && !m_dlssFailed)
+    {
+        wchar_t executable[32768]{};
+        DWORD length = GetModuleFileNameW(nullptr, executable, UINT(std::size(executable)));
+        if (length && length < std::size(executable))
+        {
+            std::wstring directory(executable);
+            directory.resize(directory.find_last_of(L"\\/"));
+            directory += L"\\streamline";
+            if (!m_streamline->Initialize(directory.c_str(), logger) || !m_streamline->CheckAdapter(bridgeDesc.AdapterLuid))
+                m_dlssFailed = true;
+        }
+        else m_dlssFailed = true;
+    }
     BRIDGE_CHECK(createDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_device12)));
+    if (m_dlssRequested && !m_dlssFailed)
+    {
+        if (m_streamline->SetDevice(m_device12.Get()))
+        {
+            m_proxyDevice = m_device12;
+            auto* proxy = m_proxyDevice.Detach();
+            bool upgraded = m_streamline->Upgrade(reinterpret_cast<void**>(&proxy));
+            m_proxyDevice.Attach(proxy);
+            if (!upgraded) { m_proxyDevice.Reset(); m_dlssFailed = true; }
+        }
+        else m_dlssFailed = true;
+    }
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
     queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    BRIDGE_CHECK(m_device12->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&m_queue)));
+    BRIDGE_CHECK((m_proxyDevice ? m_proxyDevice.Get() : m_device12.Get())->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&m_queue)));
     m_queue->SetName(L"X-Ray D3D11-D3D12 presentation bridge");
     BRIDGE_CHECK(CreateSharedFence(m_ready12, m_ready11));
     BRIDGE_CHECK(CreateSharedFence(m_finished12, m_finished11));
@@ -84,7 +114,7 @@ HRESULT D3D12PresentBridge::Initialize(IDXGIFactory2* factory, IDXGIAdapter* ada
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreen{};
     fullscreen.Windowed = TRUE;
     ComPtr<IDXGISwapChain1> swapChain;
-    if (requestFsr)
+    if (generationMode == 1)
     {
         m_desc.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         if (!m_ffx->Load(m_logger, debug))
@@ -101,7 +131,20 @@ HRESULT D3D12PresentBridge::Initialize(IDXGIFactory2* factory, IDXGIAdapter* ada
         }
     }
     if (!swapChain)
-        BRIDGE_CHECK(factory->CreateSwapChainForHwnd(m_queue.Get(), window, &m_desc, &fullscreen, nullptr, &swapChain));
+    {
+        ComPtr<IDXGIFactory2> presentationFactory = factory;
+        if (m_dlssRequested && !m_dlssFailed)
+        {
+            m_desc.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            auto* proxy = presentationFactory.Detach();
+            bool upgraded = m_streamline->Upgrade(reinterpret_cast<void**>(&proxy));
+            presentationFactory.Attach(proxy);
+            if (!upgraded) return Check(E_FAIL, "DLSS-G factory upgrade");
+        }
+        BRIDGE_CHECK(presentationFactory->CreateSwapChainForHwnd(m_queue.Get(), window, &m_desc, &fullscreen, nullptr, &swapChain));
+    }
+    if (m_dlssRequested && m_dlssFailed && m_logger)
+        m_logger("! [DLSS FG] Runtime unavailable; native NGX only, no second Streamline session.");
     BRIDGE_CHECK(swapChain.As(&m_swapChain));
     if (m_fsrSwapChainContext && FAILED(CreateFsrFrameGeneration()))
     {
@@ -192,12 +235,31 @@ HRESULT D3D12PresentBridge::SubmitFrame()
         fsrPrepareFailed = FAILED(ConfigureFsr(generate, slot));
         m_fsrSubmitted = generate && !fsrPrepareFailed;
     }
+    m_dlssSubmitted = false;
+    bool dlssPrepareFailed = false;
+    if (DlssReady())
+    {
+        const bool use = !m_dlssVsyncBlocked && slot.sceneCaptured && slot.hudlessCaptured &&
+            m_streamline->HasFrame() && m_streamline->CanGenerate(m_desc.Width, m_desc.Height);
+        if (m_streamline->SetEnabled(use) && (use ? SUCCEEDED(TagDlss(slot)) : m_streamline->ClearTags()))
+            m_dlssSubmitted = use;
+        else
+        {
+            dlssPrepareFailed = true;
+        }
+    }
     BRIDGE_CHECK(slot.commands->Close());
     ID3D12CommandList* lists[]{slot.commands.Get()};
     m_queue->ExecuteCommandLists(1, lists);
     BRIDGE_CHECK(m_queue->Signal(m_finished12.Get(), serial));
     slot.finished = serial;
     m_submitted = true;
+    if (dlssPrepareFailed)
+    {
+        BRIDGE_CHECK(WaitIdle());
+        if (!m_streamline->DisableAfterFailure()) return Check(E_FAIL, "Disable failed DLSS-G runtime");
+        m_dlssFailed = true;
+    }
     if (fsrPrepareFailed)
     {
         BRIDGE_CHECK(WaitIdle());
@@ -256,8 +318,15 @@ HRESULT D3D12PresentBridge::AcquireFrame()
 HRESULT D3D12PresentBridge::Present(UINT interval, UINT flags)
 {
     if (flags & DXGI_PRESENT_TEST) return m_swapChain->Present(interval, flags);
+    m_dlssVsyncBlocked = DlssReady() && interval && !m_streamline->SupportsVSync();
     BRIDGE_CHECK(SubmitFrame());
+    if (DlssReady())
+    {
+        m_streamline->Marker(sl_fg::PCLMarker::eRenderSubmitEnd);
+        m_streamline->Marker(sl_fg::PCLMarker::ePresentStart);
+    }
     const HRESULT result = m_swapChain->Present(interval, flags);
+    if (DlssReady()) m_streamline->Marker(sl_fg::PCLMarker::ePresentEnd);
     HRESULT retired = S_OK;
     if (m_fsrSwapChainContext)
     {
@@ -271,6 +340,27 @@ HRESULT D3D12PresentBridge::Present(UINT interval, UINT flags)
         m_resetHistory = !m_fsrSubmitted || FAILED(result);
         m_fsrSubmitted = false;
     }
+    if (DlssReady())
+    {
+        // The explicit SDK fence protects FG inputs. CPU wait avoids blocking
+        // the presenting queue on a fence that may itself depend on that queue.
+        ComPtr<ID3D12Fence> fence;
+        UINT64 value{};
+        bool healthy = m_streamline->AfterPresent(&fence, value);
+        m_streamline->EndFrame();
+        if (fence && value) BRIDGE_CHECK(WaitFor(fence.Get(), value));
+        const UINT64 serial = ++m_serial;
+        retired = m_queue->Signal(m_finished12.Get(), serial);
+        if (SUCCEEDED(retired)) m_slots[m_currentSlot].finished = serial;
+        if (!healthy)
+        {
+            BRIDGE_CHECK(WaitIdle());
+            if (!m_streamline->DisableAfterFailure()) return Check(E_FAIL, "Disable failed DLSS-G runtime");
+            m_dlssFailed = true;
+        }
+        m_resetHistory = !m_dlssSubmitted || FAILED(result) || !healthy;
+        m_dlssSubmitted = false;
+    }
     // Release slot ownership even if a display transition fails; reset drains the GPU.
     m_acquired = m_submitted = false;
     m_nextSlot = (m_currentSlot + 1) % UINT(m_slots.size());
@@ -280,9 +370,12 @@ HRESULT D3D12PresentBridge::Present(UINT interval, UINT flags)
 HRESULT D3D12PresentBridge::Resize(UINT width, UINT height, DXGI_FORMAT format, UINT flags)
 {
     if (!width || !height) return Check(E_INVALIDARG, "Zero-sized bridge resize");
+    if (DlssReady() && (!m_streamline->SetEnabled(false) || !m_streamline->ClearTags()))
+        return Check(E_FAIL, "Suspend DLSS-G for resize");
     if (m_fsrFrameGeneration) BRIDGE_CHECK(SetFsrOff());
     BRIDGE_CHECK(WaitIdle());
     DestroyFsrFrameGeneration();
+    m_resetHistory = true;
     ReleaseCaptureState();
     m_slots.clear();
     m_acquired = m_submitted = false;
@@ -605,7 +698,7 @@ HRESULT D3D12PresentBridge::SetFsrOff()
 
 HRESULT D3D12PresentBridge::CaptureFsrScene(ID3D11Resource* depth, ID3D11Resource* motion, UINT width, UINT height, const SSS24FrameGenerationInputs& inputs)
 {
-    if (!FsrReady()) return S_FALSE;
+    if (!GenerationReady()) return S_FALSE;
     const HRESULT hr = CaptureSceneInputs(depth, motion, width, height);
     if (FAILED(hr)) { m_resetHistory = true; return hr; }
     m_fsrInputs = inputs;
@@ -614,7 +707,7 @@ HRESULT D3D12PresentBridge::CaptureFsrScene(ID3D11Resource* depth, ID3D11Resourc
 
 HRESULT D3D12PresentBridge::CaptureFsrHudless()
 {
-    if (!FsrReady() || !m_acquired || m_submitted) return S_FALSE;
+    if (!GenerationReady() || !m_acquired || m_submitted) return S_FALSE;
     auto& slot = m_slots[m_currentSlot];
     slot.hudlessCaptured = false;
     if (!slot.sceneCaptured) return S_FALSE;
@@ -634,6 +727,7 @@ void D3D12PresentBridge::Shutdown()
 {
     if (m_fsrFrameGeneration) SetFsrOff();
     WaitIdle();
+    if (m_streamline) m_streamline->Shutdown();
     DestroyFsrFrameGeneration();
     if (m_fsrSwapChainContext)
     {
@@ -646,10 +740,58 @@ void D3D12PresentBridge::Shutdown()
     m_ready11.Reset(); m_finished11.Reset();
     m_context11.Reset(); m_device11.Reset();
     m_ready12.Reset(); m_finished12.Reset();
-    m_queue.Reset(); m_device12.Reset();
+    m_queue.Reset(); m_proxyDevice.Reset(); m_device12.Reset();
+    if (m_streamline) m_streamline->Unload();
     if (m_ffx) m_ffx->Unload();
     if (m_fenceEvent) CloseHandle(m_fenceEvent);
     if (m_runtime) FreeLibrary(m_runtime);
     m_fenceEvent = nullptr; m_runtime = nullptr;
+}
+bool D3D12PresentBridge::DlssReady() const
+{
+    return m_dlssRequested && !m_dlssFailed && m_streamline && m_streamline->IsReady();
+}
+void D3D12PresentBridge::BeginDlssFrame(unsigned reflexMode)
+{
+    if (DlssReady() && !m_streamline->BeginFrame(0, reflexMode))
+        m_resetHistory = true;
+}
+void D3D12PresentBridge::CancelCapturedFrame()
+{
+    if (m_acquired && m_currentSlot < m_slots.size())
+        m_slots[m_currentSlot].sceneCaptured = m_slots[m_currentSlot].hudlessCaptured = false;
+    m_resetHistory = true;
+}
+void D3D12PresentBridge::EndDlssSimulation()
+{
+    if (!DlssReady()) return;
+    m_streamline->Marker(sl_fg::PCLMarker::eSimulationEnd);
+    m_streamline->Marker(sl_fg::PCLMarker::eRenderSubmitStart);
+}
+HRESULT D3D12PresentBridge::TagDlss(Slot& slot)
+{
+    sl_fg::Constants c{};
+    static const float identity[16]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    memcpy(&c.cameraViewToClip, m_fsrInputs.viewToClip, sizeof(identity));
+    memcpy(&c.clipToCameraView, m_fsrInputs.clipToView, sizeof(identity));
+    memcpy(&c.clipToPrevClip, m_fsrInputs.clipToPrevClip, sizeof(identity));
+    memcpy(&c.prevClipToClip, m_fsrInputs.prevClipToClip, sizeof(identity));
+    memcpy(&c.clipToLensClip, identity, sizeof(identity));
+    c.jitterOffset = {m_fsrInputs.jitterX,m_fsrInputs.jitterY};
+    c.mvecScale = {-1.f,-1.f};
+    c.cameraPinholeOffset = {0,0};
+    c.cameraPos = {m_fsrInputs.cameraPosition[0],m_fsrInputs.cameraPosition[1],m_fsrInputs.cameraPosition[2]};
+    c.cameraUp = {m_fsrInputs.cameraUp[0],m_fsrInputs.cameraUp[1],m_fsrInputs.cameraUp[2]};
+    c.cameraRight = {m_fsrInputs.cameraRight[0],m_fsrInputs.cameraRight[1],m_fsrInputs.cameraRight[2]};
+    c.cameraFwd = {m_fsrInputs.cameraForward[0],m_fsrInputs.cameraForward[1],m_fsrInputs.cameraForward[2]};
+    c.cameraNear = m_fsrInputs.cameraNear;
+    c.cameraFar = m_fsrInputs.cameraFar;
+    c.cameraFOV = m_fsrInputs.verticalFov;
+    c.cameraAspectRatio = m_fsrInputs.aspectRatio;
+    c.depthInverted = sl_fg::eFalse;
+    c.cameraMotionIncluded = sl_fg::eTrue;
+    c.motionVectors3D = c.motionVectorsJittered = sl_fg::eFalse;
+    c.reset = (m_fsrInputs.reset || m_resetHistory) ? sl_fg::eTrue : sl_fg::eFalse;
+    return m_streamline->Tag(c, slot.depth12.Get(), slot.motion12.Get(), slot.hudless12.Get()) ? S_OK : E_FAIL;
 }
 #undef BRIDGE_CHECK

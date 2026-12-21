@@ -37,6 +37,7 @@ public:
         bool cameraCut = false;
     };
     bool Evaluate(const Frame& frame);
+    void CopyOutput(ID3D11Texture2D* destination);
     void ResetHistory() { m_history.Invalidate(); }
     bool Ready() const { return m_feature != nullptr && !m_failed; }
     bool Initialized() const { return m_initialized && m_parameters != nullptr; }

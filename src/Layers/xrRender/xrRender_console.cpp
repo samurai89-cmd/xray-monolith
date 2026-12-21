@@ -467,7 +467,7 @@ Fvector3 ps_ssfx_ice_color_far = { 1, 1, 1 };
 int ps_ssfx_reflex = 1;
 #ifdef XR_DX12_BRIDGE
 u32 ps_ssfx_frame_generation = 0;
-static xr_token ssfx_fg_token[] = {{"off", 0}, {"fsr", 1}, {nullptr, 0}};
+static xr_token ssfx_fg_token[] = {{"off", 0}, {"fsr", 1}, {"dlss", 2}, {nullptr, 0}};
 #endif
 Fvector3 ps_ssfx_sun_delay = { 0, 1, 2 };
 Fvector3 ps_ssfx_sun_resolution = { 1536, 2048, 2560 }; // 1024 1536 2048 2560 3072 4096
@@ -1182,6 +1182,13 @@ public:
             return;
         }
 
+#ifdef XR_DX12_BRIDGE
+        if (g_SLWrapper.UsesNativeDLSS())
+        {
+            Msg("- DX12 DLSS-G uses Reflex; boost preference applied at the next frame.");
+            return;
+        }
+#endif
         LPCSTR optionstr = "OFF";
         sl::ReflexOptions reflexOptions = {};
 

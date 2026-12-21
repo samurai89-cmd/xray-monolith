@@ -19,6 +19,9 @@
 #include "x_ray.h"
 #include "discord\discord.h"
 #include "render.h"
+#ifdef XR_DX12_BRIDGE
+#include "../Layers/xrRenderPC_R4/NGXWrapper.h"
+#endif
 #include "renderdoc_integration.h"
 #include <chrono>
 
@@ -336,6 +339,10 @@ void CRenderDevice::on_idle()
 {
     // Never reuse a previous token when Streamline is unavailable or a frame request fails.
     Device.PCL_currentFrame = nullptr;
+#ifdef XR_DX12_BRIDGE
+    if (g_SLWrapper.UsesNativeDLSS()) g_SLWrapper.BeginBridgeFrame();
+    else
+#endif
     if (slGetNewFrameToken(Device.PCL_currentFrame) != sl::Result::eOk)
         Device.PCL_currentFrame = nullptr;
 
@@ -564,6 +571,9 @@ void CRenderDevice::on_idle()
 		frame_record.cap[1] = CPU::QPC();
 
 #ifndef DEDICATED_SERVER
+#ifdef XR_DX12_BRIDGE
+    if (g_SLWrapper.UsesNativeDLSS()) g_SLWrapper.EndBridgeSimulation();
+#endif
     if (Device.PCL_currentFrame)
         slPCLSetMarker(sl::PCLMarker::eRenderSubmitStart, *Device.PCL_currentFrame);
 
@@ -654,6 +664,10 @@ void CRenderDevice::message_loop()
 		{
 			TranslateMessage(&msg);
 
+#ifdef XR_DX12_BRIDGE
+            if (!g_SLWrapper.UsesNativeDLSS())
+#endif
+            {
             sl::ReflexState state{};
             if (SL_SUCCEEDED(res, slReflexGetState(state)))
             {
@@ -661,6 +675,7 @@ void CRenderDevice::message_loop()
                 {
                     Device.slDoPCL = true;
                 }
+            }
             }
 
 			DispatchMessage(&msg);

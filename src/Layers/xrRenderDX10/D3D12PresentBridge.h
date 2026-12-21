@@ -9,11 +9,13 @@
 #include <memory>
 #include <cstdint>
 class FfxApi;
+class StreamlineIntegration;
 struct ffxDispatchDescFrameGeneration;
 
 struct SSS24FrameGenerationInputs
 {
     float jitterX{}, jitterY{}, frameTimeDelta{}, cameraNear{}, cameraFar{}, verticalFov{};
+    float viewToClip[16]{}, clipToView[16]{}, clipToPrevClip[16]{}, prevClipToClip[16]{}, aspectRatio{};
     float cameraPosition[3]{}, cameraUp[3]{}, cameraRight[3]{}, cameraForward[3]{};
     bool reset{};
 };
@@ -27,7 +29,7 @@ public:
     D3D12PresentBridge(const D3D12PresentBridge&) = delete;
     D3D12PresentBridge& operator=(const D3D12PresentBridge&) = delete;
     HRESULT Initialize(IDXGIFactory2*, IDXGIAdapter*, ID3D11Device*, ID3D11DeviceContext*, HWND,
-        const DXGI_SWAP_CHAIN_DESC1&, bool, Logger, bool requestFsr = false);
+        const DXGI_SWAP_CHAIN_DESC1&, bool, Logger, unsigned generationMode = 0);
     HRESULT AcquireFrame();
     HRESULT Present(UINT interval, UINT flags);
     HRESULT Resize(UINT width, UINT height, DXGI_FORMAT format, UINT flags);
@@ -41,6 +43,12 @@ public:
     // retire them before that slot is acquired again.
     ID3D12Resource* CapturedDepth() const;
     ID3D12Resource* CapturedMotion() const;
+    bool DlssRequested() const { return m_dlssRequested; }
+    bool DlssReady() const;
+    bool GenerationReady() const { return FsrReady() || DlssReady(); }
+    void BeginDlssFrame(unsigned reflexMode);
+    void EndDlssSimulation();
+    void CancelCapturedFrame();
     bool FsrReady() const { return m_fsrFrameGeneration && !m_fsrFailed; }
     HRESULT CaptureFsrScene(ID3D11Resource*, ID3D11Resource*, UINT, UINT, const SSS24FrameGenerationInputs&);
     HRESULT CaptureFsrHudless();
@@ -74,7 +82,11 @@ private:
     void DestroyFsrFrameGeneration();
     HRESULT ConfigureFsr(bool, Slot&);
     static uint32_t FsrGenerateCallback(ffxDispatchDescFrameGeneration*, void*);
+    HRESULT TagDlss(Slot&);
     std::unique_ptr<FfxApi> m_ffx;
+    std::unique_ptr<StreamlineIntegration> m_streamline;
+    ComPtr<ID3D12Device> m_proxyDevice;
+    bool m_dlssRequested{}, m_dlssFailed{}, m_dlssSubmitted{}, m_dlssVsyncBlocked{};
     void* m_fsrSwapChainContext{};
     void* m_fsrFrameGeneration{};
     UINT64 m_fsrFrameId{};

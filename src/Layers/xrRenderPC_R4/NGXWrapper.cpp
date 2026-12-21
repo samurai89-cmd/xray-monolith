@@ -1,7 +1,36 @@
 #include "stdafx.h"
 
 #include "NGXWrapper.h"
+#ifdef XR_DX12_BRIDGE
+#include "Dlss/DlssD3D11.h"
+#include "FSR3Wrapper.h"
+#include "../xrRenderDX10/D3D12PresentBridge.h"
+#endif
 
+#ifdef XR_DX12_BRIDGE
+namespace {
+dlss::D3D11Backend nativeDLSS;
+bool nativeFailed = false;
+void NativeDLSSLog(const char* stage, unsigned result) { Msg("[SSS24 native DLSS] %s (0x%08X)", stage, result); }
+}
+void SLWrapper::BeginBridgeFrame()
+{
+    if (auto* bridge = HW.PresentationBridge(); bridge && m_nativeDlss)
+    {
+        auto& svp = Device.m_SecondViewport;
+        if (svp.IsSVPActive() && (Device.dwFrame + 1) % svp.GetSVPFrameDelay() == 0) return;
+        // Reflex is required for active DLSS-G; retain the boost preference.
+        unsigned mode = ps_ssfx_frame_generation == 2 ? (ps_ssfx_reflex == 2 ? 2u : 1u) : unsigned(ps_ssfx_reflex);
+        bridge->BeginDlssFrame(mode);
+    }
+}
+void SLWrapper::EndBridgeSimulation()
+{
+    if (auto* bridge = HW.PresentationBridge(); bridge && m_nativeDlss &&
+        !Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady)
+        bridge->EndDlssSimulation();
+}
+#endif
 SLWrapper g_SLWrapper;
 
 #define SL_APP_ID 231313132
@@ -13,6 +42,20 @@ static sl::ViewportHandle m_viewport{ 0 };
 
 void SLWrapper::SL_Init()
 {
+#ifdef XR_DX12_BRIDGE
+    if (auto* bridge = HW.PresentationBridge(); bridge && bridge->DlssRequested())
+    {
+        m_nativeDlss = true;
+        m_bReflexInit = bridge->DlssReady();
+        string_path cache;
+        wchar_t wideCache[MAX_PATH]{};
+        FS.update_path(cache, "$app_data_root$", "");
+        m_bDlssInit = MultiByteToWideChar(CP_ACP, 0, cache, -1, wideCache, MAX_PATH) &&
+            nativeDLSS.Initialize(HW.pDevice, wideCache, NativeDLSSLog);
+        Msg("[SSS24 native DLSS] %s; no D3D11 Streamline session in DLSS-G mode", m_bDlssInit ? "Available" : "Unavailable");
+        return;
+    }
+#endif
     if (m_SLInit)
         return;
 
@@ -137,6 +180,14 @@ void SLWrapper::SL_DLSS_Init()
 
 sl::Result SLWrapper::Update_DLSSOptions()
 {
+#ifdef XR_DX12_BRIDGE
+    if (m_nativeDlss)
+    {
+        nativeDLSS.ReleaseFeature();
+        nativeFailed = false;
+        return m_bDlssInit ? sl::Result::eOk : sl::Result::eErrorNotInitialized;
+    }
+#endif
     if (!m_SLInit)
         return sl::Result::eErrorNotInitialized;
     sl::DLSSOptions dlssOptions = {};
@@ -190,6 +241,67 @@ sl::Result SLWrapper::Update_DLSSOptions()
 
 void SLWrapper::SL_DLSS_Evaluate()
 {
+#ifdef XR_DX12_BRIDGE
+    if (m_nativeDlss)
+    {
+        CRenderTarget* target = RImplementation.Target;
+        if (!nativeFailed && m_bDlssInit)
+        {
+            auto quality = ps_r_upscaler_qual_token >= 2 && ps_r_upscaler_qual_token <= 5 ?
+                static_cast<dlss::Quality>(ps_r_upscaler_qual_token) : dlss::Quality::DLAA;
+            auto preset = static_cast<dlss::Preset>(ps_r_dlsspreset_token);
+            if (!dlss::ValidPreset(preset)) preset = dlss::Preset::Default;
+            const dlss::Size render{Device.Real_Width,Device.Real_Height}, display{Device.Target_Width,Device.Target_Height};
+            D3D11_TEXTURE2D_DESC output{};
+            target->rt_sceneAA->pSurface->GetDesc(&output);
+            if (!nativeDLSS.Ready() || nativeDLSS.RenderSize() != render || nativeDLSS.DisplaySize() != display)
+                nativeFailed = !nativeDLSS.Create(quality, render, display, RImplementation.o.dx11_hdr10, preset, output.Format);
+            if (!nativeFailed)
+            {
+                dlss::D3D11Backend::Frame frame{};
+                frame.color = target->rt_Generic_0->pSurface;
+                frame.depth = target->rt_tempzb->pSurface;
+                frame.motion = target->rt_ssfx_motion_vectors->pSurface;
+                const auto jitter = Device.HaltonJittering[Device.dwFrame % 72];
+                frame.jitter = {jitter.x,-jitter.y};
+                frame.frame = Device.dwFrame;
+                frame.deltaMilliseconds = Device.fTimeDelta * 1000.f;
+                // Scope views have independent camera histories. Reset when switching.
+                static bool lastScope = false;
+                static Fvector lastPosition{}, lastDirection{};
+                static float lastFov = 0.f;
+                static u32 lastFrame = 0;
+                const bool scope = Device.m_SecondViewport.IsSVPFrame();
+                frame.cameraCut = scope != lastScope || !lastFrame || Device.dwFrame <= lastFrame ||
+                    lastPosition.distance_to_sqr(Device.vCameraPosition) > 64.f ||
+                    lastDirection.dotproduct(Device.vCameraDirection) < .25f ||
+                    _abs(lastFov - Device.fFOV) > 10.f;
+                lastScope = scope;
+                lastPosition = Device.vCameraPosition;
+                lastDirection = Device.vCameraDirection;
+                lastFov = Device.fFOV;
+                lastFrame = Device.dwFrame;
+                nativeFailed = !nativeDLSS.Evaluate(frame);
+                if (!nativeFailed)
+                {
+                    nativeDLSS.CopyOutput(target->rt_sceneAA->pSurface);
+                    return;
+                }
+            }
+        }
+        if (!nativeFailed) nativeFailed = true;
+        // Never generate interpolated frames from a failed temporal input.
+        if (auto* bridge = HW.PresentationBridge()) bridge->CancelCapturedFrame();
+        // Preserve a current-frame scene rather than reuse stale DLSS output.
+        if (g_FSR3Wrapper.IsAvailable()) g_FSR3Wrapper.DispatchUpscale();
+        else
+        {
+            const FLOAT black[4]{};
+            HW.pContext->ClearRenderTargetView(target->rt_sceneAA->pRT, black);
+        }
+        return;
+    }
+#endif
     if (!m_bDlssInit || !Device.PCL_currentFrame)
     {
         Msg("! NV Streamline : SL_DLSS_Evaluate() failed due an incorrect initialization.");
@@ -267,6 +379,15 @@ void SLWrapper::SL_DLSS_Evaluate()
 
 void SLWrapper::SL_Shutdown()
 {
+#ifdef XR_DX12_BRIDGE
+    if (m_nativeDlss)
+    {
+        nativeDLSS.Shutdown();
+        nativeFailed = false;
+        m_nativeDlss = m_bDlssInit = m_bReflexInit = false;
+        return;
+    }
+#endif
     if (!m_SLInit)
         return;
  
