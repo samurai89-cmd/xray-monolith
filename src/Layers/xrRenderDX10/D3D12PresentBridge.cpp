@@ -174,7 +174,6 @@ HRESULT D3D12PresentBridge::WaitIdle()
         BRIDGE_CHECK(m_queue->Wait(m_ready12.Get(), serial));
     }
     BRIDGE_CHECK(m_queue->Signal(m_finished12.Get(), serial));
-    // This also drains the FG input waits inserted by AfterPresent.
     return WaitFor(m_finished12.Get(), serial);
 }
 HRESULT D3D12PresentBridge::WaitFor(ID3D12Fence* fence, UINT64 value)
@@ -188,8 +187,10 @@ HRESULT D3D12PresentBridge::WaitFor(ID3D12Fence* fence, UINT64 value)
     const DWORD wait = WaitForSingleObject(m_fenceEvent, 5000);
     if (wait != WAIT_OBJECT_0)
         return Check(wait == WAIT_TIMEOUT ? HRESULT_FROM_WIN32(WAIT_TIMEOUT) : HRESULT_FROM_WIN32(GetLastError()), "Fence wait");
-    return fence->GetCompletedValue() == (std::numeric_limits<UINT64>::max)() ?
-        Check(DXGI_ERROR_DEVICE_REMOVED, "Fence device removed after wait") : S_OK;
+    const auto after = fence->GetCompletedValue();
+    if (after == (std::numeric_limits<UINT64>::max)())
+        return Check(DXGI_ERROR_DEVICE_REMOVED, "Fence device removed after wait");
+    return after >= value ? S_OK : Check(HRESULT_FROM_WIN32(WAIT_TIMEOUT), "Fence signaled before requested value");
 }
 
 HRESULT D3D12PresentBridge::AcquireFrame()
