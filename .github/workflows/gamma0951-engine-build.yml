@@ -1,0 +1,122 @@
+name: Build GAMMA 0.9.5.1 SSS24 engine (development)
+
+on:
+  push:
+    branches: [ "gamma0951-engine-development" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gamma0951-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SOLUTION_FILE_PATH: src/engine-vs2026.sln
+  PACK_GAMEDATA_NAME: 00_modded_exes_gamedata.db0
+
+jobs:
+  build:
+    name: build ${{ matrix.buildconf }}
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        buildconf: ["DX11", "DX11-AVX", "DX12"]
+
+    steps:
+    - name: Configure Pagefile
+      uses: al-cheb/configure-pagefile-action@v1.3
+      with:
+        minimum-size: 8GB
+        maximum-size: 8GB
+        disk-root: "C:"
+
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        submodules: recursive
+
+    - name: setup-msbuild
+      uses: microsoft/setup-msbuild@v3
+      with:
+        msbuild-architecture: "x64"
+        vs-version: '[18.0, 19.0)'
+
+    - name: Build ${{ matrix.buildconf }}
+      run: msbuild /p:Configuration=${{ matrix.buildconf }} ${{ env.SOLUTION_FILE_PATH }}
+
+    - name: Verify expected executable and fixes
+      shell: pwsh
+      run: |
+        $names = @{ DX11 = 'AnomalyDX11.exe'; 'DX11-AVX' = 'AnomalyDX11AVX.exe'; DX12 = 'AnomalyDX12.exe' }
+        $path = Join-Path './_build/_game/bin_dbg' $names['${{ matrix.buildconf }}']
+        if (!(Test-Path -LiteralPath $path)) { throw "Expected executable missing: $path" }
+        $binary = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path))
+        if (!$binary.Contains('has no bones (not a skeletal model)')) { throw "Missing attachment safeguard" }
+        if ('${{ matrix.buildconf }}' -eq 'DX12' -and !$binary.Contains('Presentation rebuilt after')) { throw "Missing DX12 Present recovery" }
+        Get-FileHash -Algorithm SHA256 -LiteralPath $path
+    - name: Upload exe
+      uses: actions/upload-artifact@v4.6.0
+      with:
+        name: ${{ matrix.buildconf }}_exe
+        path: ./_build/_game/bin_dbg/*.exe
+        if-no-files-found: "error"
+        retention-days: 7
+
+  pack:
+    name: pack SSS24 gamedata
+    runs-on: windows-2025-vs2026
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Pack gamedata
+      run: |
+        new-item -path "./compressor/gamedata" -itemtype directory -force
+        copy-item -path "./gamedata/*" -destination "./compressor/gamedata" -recurse -force
+        cd ./compressor
+        start-process -filepath "./! compress_gamedata.cmd" -Wait
+        rename-item -path gamedata.db0 -newname ${{ env.PACK_GAMEDATA_NAME }}
+
+    - name: Upload gamedata
+      uses: actions/upload-artifact@v4.6.0
+      with:
+        name: gamedata
+        path: ./compressor/${{ env.PACK_GAMEDATA_NAME }}
+        if-no-files-found: "error"
+        retention-days: 7
+
+  bundle:
+    name: bundle download
+    needs: [build, pack]
+    runs-on: windows-2025-vs2026
+
+    steps:
+    - name: Download all parts
+      uses: actions/download-artifact@v4
+      with:
+        path: ./parts
+
+    - name: Assemble
+      run: |
+        $root = "./out"
+        new-item -path "$root/Anomaly/bin" -itemtype directory -force | out-null
+        new-item -path "$root/Anomaly/db/mods" -itemtype directory -force | out-null
+        copy-item -path "./parts/*_exe/*.exe" -destination "$root/Anomaly/bin" -force
+        copy-item -path "./parts/gamedata/${{ env.PACK_GAMEDATA_NAME }}" -destination "$root/Anomaly/db/mods" -force
+        @('DEVELOPMENT BUILD ONLY', 'SSS24 stock upscaling; DX12 presentation transport and Present recovery only.', 'Frame generation not yet integrated. Do not install old compatibility FOMOD.') | Set-Content -Path "$root/DEVELOPMENT_STATUS.txt"
+        Get-ChildItem -Path $root -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+
+    - name: Upload bundle
+      uses: actions/upload-artifact@v4.6.0
+      with:
+        name: GAMMA0951-SSS24-ENGINE-DEV-${{ github.sha }}
+        path: ./out
+        if-no-files-found: "error"
+        retention-days: 30

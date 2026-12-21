@@ -5,6 +5,12 @@
 #include "../../xrEngine/shader_bus.h"
 #if defined(USE_DX11)
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#ifdef XR_DX12_BRIDGE
+// Set when the DX12 bridge could not present a frame; see OnBridgePresentFailed
+static bool g_bridge_present_failed = false;
+static u32 g_bridge_present_failures = 0;
+static u32 g_bridge_last_reset = 0;
+#endif
 #endif
 
 // a shader bus texture lane's $user$bus_ alias and the texture it shows
@@ -164,6 +170,14 @@ void dxRenderDeviceRender::Reset(HWND hWnd, u32& dwWidth, u32& dwHeight, float& 
 	fWidth_2 = float(dwWidth / 2);
 	fHeight_2 = float(dwHeight / 2);
 	Resources->reset_end();
+#ifdef XR_DX12_BRIDGE
+	if (g_bridge_present_failed)
+	{
+		Msg("* [DX12 bridge] Presentation rebuilt after %u failed Present call(s)", g_bridge_present_failures);
+		g_bridge_present_failed = false;
+		g_bridge_present_failures = 0;
+	}
+#endif
 
 #ifdef DEBUG
     _SHOW_REF("*ref +CRenderDevice::ResetTotal: DeviceREF:",HW.pDevice);
@@ -376,9 +390,38 @@ void dxRenderDeviceRender::ResourcesDumpMemoryUsage()
 	dxRenderDeviceRender::Instance().Resources->_DumpMemoryUsage();
 }
 
+#ifdef XR_DX12_BRIDGE
+// A Present the DX12 bridge cannot complete (typically after a display change:
+// monitor standby or wake, a mode switch or lost exclusive fullscreen) skips that
+// frame, and the next frame rebuilds the presentation through the normal device
+// reset, as a resolution change does. Only a lost GPU stays fatal. Resets are at
+// least a second apart; frames in between are not rendered.
+void dxRenderDeviceRender::OnBridgePresentFailed(HRESULT hr)
+{
+	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG ||
+		hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR)
+		R_CHK(hr);
+	if (!g_bridge_present_failed)
+		Msg("! [DX12 bridge] Present failed (0x%08X), likely after a display change; frame skipped, presentation will be rebuilt",
+			static_cast<unsigned>(hr));
+	g_bridge_present_failed = true;
+	++g_bridge_present_failures;
+}
+#endif
+
 dxRenderDeviceRender::DeviceState dxRenderDeviceRender::GetDeviceState()
 {
 	HW.Validate();
+#ifdef XR_DX12_BRIDGE
+	if (g_bridge_present_failed)
+	{
+		const u32 now = Device.dwTimeContinual;
+		if (g_bridge_last_reset && now - g_bridge_last_reset < 1000)
+			return dsLost;
+		g_bridge_last_reset = now;
+		return dsNeedReset;
+	}
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
     HRESULT _hr = HW.m_pSwapChain->Present(0, DXGI_PRESENT_TEST);
 
@@ -423,6 +466,9 @@ u32 dxRenderDeviceRender::GetCacheStatPolys()
 
 void dxRenderDeviceRender::Begin()
 {
+#ifdef XR_DX12_BRIDGE
+    HW.AcquirePresentationFrame();
+#endif
 #if !defined(USE_DX10) && !defined(USE_DX11)
 	CHK_DX(HW.pDevice->BeginScene());
 #endif	//	USE_DX10
@@ -502,7 +548,12 @@ void dxRenderDeviceRender::End()
 		record->presented = false;
 	}
 	if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady) {
+#ifdef XR_DX12_BRIDGE
+        const HRESULT hr = HW.Present(present_interval, present_flags);
+        if (FAILED(hr)) OnBridgePresentFailed(hr);
+#else
 		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
+#endif
 		// Occluded windows or failed Presents show nothing
 		if (record)
 			record->presented = hr == S_OK;

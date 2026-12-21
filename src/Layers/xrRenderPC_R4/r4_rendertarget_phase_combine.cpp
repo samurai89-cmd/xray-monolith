@@ -29,9 +29,17 @@ void CRenderTarget::DoAsyncScreenshot()
 
 		//HW.pDevice->CopyResource( t_ss_async, pTex );
 		ID3DTexture2D* pBuffer;
+#ifdef XR_DX12_BRIDGE
+        hr = HW.GetPresentationSurface(&pBuffer);
+        R_CHK(hr);
+#else
 		hr = HW.m_pSwapChain->GetBuffer(0, __uuidof( ID3D10Texture2D), (LPVOID*)&pBuffer);
+#endif
 		// TODO: this won't work in DX11 with HDR due to texture format incompat
 		HW.pContext->CopyResource(t_ss_async, pBuffer);
+#ifdef XR_DX12_BRIDGE
+        pBuffer->Release();
+#endif
 
 
 		RImplementation.m_bMakeAsyncSS = false;

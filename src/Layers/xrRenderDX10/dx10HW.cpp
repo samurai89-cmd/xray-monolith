@@ -12,6 +12,10 @@
 #endif
 #pragma warning(default:4995)
 #include "../xrRender/HW.h"
+#ifdef XR_DX12_BRIDGE
+#include "D3D12PresentBridge.h"
+static void BridgeLog(const char* message) { Msg("%s", message); }
+#endif
 #include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/renderdoc_integration.h"
 #include "../../Include/xrAPI/xrAPI.h"
@@ -564,8 +568,13 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     ID3D11Device* device;
     ID3D11DeviceContext* context;
     R_CHK(D3D11CreateDevice(
+#ifdef XR_DX12_BRIDGE
+        m_pAdapter,
+        D3D_DRIVER_TYPE_UNKNOWN,
+#else
         nullptr,
         D3D_DRIVER_TYPE_HARDWARE,
+#endif
         nullptr,
         create_device_flags,
         pFeatureLevels,
@@ -582,7 +591,16 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     _RELEASE(context);
 
     // create swapchain
+#ifdef XR_DX12_BRIDGE
+    m_presentBridge = xr_new<D3D12PresentBridge>();
+    R_CHK(m_presentBridge->Initialize(m_pFactory, m_pAdapter, pDevice, pContext, m_hWnd, sd,
+        Core.ParamsData.test(ECoreParams::dxgi_dbg), &BridgeLog));
+    m_pSwapChain = m_presentBridge->GetSwapChain();
+    m_pSwapChain->AddRef();
+    Msg("[DX12 bridge] Active: SSS24 D3D11 renderer with plain D3D12 presentation (frame generation not yet enabled).");
+#else
     R_CHK(m_pFactory->CreateSwapChainForHwnd(pDevice, m_hWnd, &sd, &sd_fullscreen, NULL, &m_pSwapChain));
+#endif
 
     // setup colorspace
     // HDR10 (U10 output) -> DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
@@ -687,7 +705,14 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     // probably the sequence ResizeTarget, ResizeBuffers, and UpdateViews is important
     
     // u32	memory									= pDevice->GetAvailableTextureMem	();
-    if (Core.ParamsData.test(ECoreParams::dxgi_old)) {
+#ifdef XR_DX12_BRIDGE
+    if (Core.ParamsData.test(ECoreParams::dxgi_old))
+        Msg("[DX12 bridge] Ignoring dxgi-old; using DX12 presentation lifecycle.");
+    const bool legacyStartup = false;
+#else
+    const bool legacyStartup = Core.ParamsData.test(ECoreParams::dxgi_old);
+#endif
+    if (legacyStartup) {
         Msg("* %s enabled", "dxgi-old");
         UpdateViews();
         size_t memory = Desc.DedicatedVideoMemory;
@@ -713,6 +738,10 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
 void CHW::DestroyDevice()
 {
+#ifdef XR_DX12_BRIDGE
+    if (m_presentBridge) m_presentBridge->WaitIdle();
+    if (pContext) pContext->ClearState();
+#endif
     //	Destroy state managers
     StateManager.Reset();
     RSManager.ClearStateArray();
@@ -741,6 +770,7 @@ void CHW::DestroyDevice()
         m_pSwapChain->SetFullscreenState(FALSE, NULL);
 
         if (Core.ParamsData.test(ECoreParams::dxgi_old)) {
+#ifndef XR_DX12_BRIDGE
 #ifdef USE_DX11
             const auto& cd = m_ChainDesc;
             CHK_DX(m_pSwapChain->ResizeBuffers(
@@ -752,10 +782,14 @@ void CHW::DestroyDevice()
 
             UpdateViews();
 #endif
+#endif
 		}
     }
     _SHOW_REF("refCount:m_pSwapChain", m_pSwapChain);
     _RELEASE(m_pSwapChain);
+#ifdef XR_DX12_BRIDGE
+    xr_delete(m_presentBridge);
+#endif
 
 #ifdef USE_DX11
     _RELEASE(pContext);
@@ -861,12 +895,16 @@ void CHW::Reset(HWND hwnd)
         flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
 
+#ifdef XR_DX12_BRIDGE
+    R_CHK(ResizePresentation(cd.Width, cd.Height, cd.Format, flags));
+#else
     CHK_DX(m_pSwapChain->ResizeBuffers(
         cd.BufferCount,
         cd.Width,
         cd.Height,
         cd.Format,
         flags));
+#endif
 #elif defined(USE_DX10)
 	CHK_DX(m_pSwapChain->ResizeBuffers(
 		cd.BufferCount,
@@ -1110,12 +1148,16 @@ void CHW::OnAppActivate()
             flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         }
 
+#ifdef XR_DX12_BRIDGE
+        R_CHK(ResizePresentation(cd.Width, cd.Height, cd.Format, flags));
+#else
         m_pSwapChain->ResizeBuffers(
             cd.BufferCount,
             cd.Width,
             cd.Height,
             cd.Format,
             flags);
+#endif
 
         UpdateViews();
 #endif
@@ -1156,12 +1198,16 @@ void CHW::OnAppDeactivate()
             flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         }
 
+#ifdef XR_DX12_BRIDGE
+        R_CHK(ResizePresentation(cd.Width, cd.Height, cd.Format, flags));
+#else
         m_pSwapChain->ResizeBuffers(
             cd.BufferCount,
             cd.Width,
             cd.Height,
             cd.Format,
             flags);
+#endif
 
         UpdateViews();
 #endif
@@ -1456,6 +1502,30 @@ void fill_vid_mode_list(CHW* _hw)
     */
 }
 
+#ifdef XR_DX12_BRIDGE
+void CHW::AcquirePresentationFrame()
+{
+    R_CHK(m_presentBridge->AcquireFrame());
+    _RELEASE(pBaseRT);
+    R_CHK(m_presentBridge->GetRenderTargetView(&pBaseRT));
+}
+HRESULT CHW::Present(UINT interval, UINT flags)
+{
+    return m_presentBridge->Present(interval, flags);
+}
+HRESULT CHW::GetPresentationSurface(ID3D11Texture2D** surface) const
+{
+    return m_presentBridge->GetRenderSurface(surface);
+}
+HRESULT CHW::ResizePresentation(UINT width, UINT height, DXGI_FORMAT format, UINT flags)
+{
+    RCache.OnFrameEnd();
+    _RELEASE(pBaseRT);
+    _RELEASE(pBaseZB);
+    return m_presentBridge->Resize(width, height, format, flags);
+}
+#endif
+
 void CHW::UpdateViews()
 {
 #if defined(USE_DX11)
@@ -1467,6 +1537,9 @@ void CHW::UpdateViews()
 
     // Create a render target view
 	//R_CHK	(pDevice->GetRenderTarget			(0,&pBaseRT));
+#ifdef XR_DX12_BRIDGE
+    R_CHK(m_presentBridge->GetRenderTargetView(&pBaseRT));
+#else
     ID3DTexture2D* pBuffer;
 	R = m_pSwapChain->GetBuffer(0, __uuidof( ID3DTexture2D), (LPVOID*)&pBuffer);
     R_CHK(R);
@@ -1474,6 +1547,7 @@ void CHW::UpdateViews()
     R = pDevice->CreateRenderTargetView(pBuffer, NULL, &pBaseRT);
     pBuffer->Release();
     R_CHK(R);
+#endif
 
     //	Create Depth/stencil buffer
     //	HACK: DX10: hard depth buffer format

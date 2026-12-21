@@ -11,6 +11,10 @@
 #include <dxgi1_4.h>
 #endif
 
+#ifdef XR_DX12_BRIDGE
+class D3D12PresentBridge;
+#endif
+
 #include "hwcaps.h"
 
 #include "../../build_config_defines.h"
@@ -38,6 +42,12 @@ public:
 	void DestroyDevice();
 
 	void Reset(HWND hw);
+#ifdef XR_DX12_BRIDGE
+    void AcquirePresentationFrame();
+    HRESULT Present(UINT interval, UINT flags);
+    HRESULT ResizePresentation(UINT width, UINT height, DXGI_FORMAT format, UINT flags);
+    HRESULT GetPresentationSurface(ID3D11Texture2D** surface) const;
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11)
 	IDXGIOutput* FindOutputOnCurrentAdapter(HMONITOR hMon);
@@ -134,6 +144,10 @@ public:
 	virtual void	OnAppDeactivate();
 #endif	//	USE_DX10
 
+#ifdef XR_DX12_BRIDGE
+private:
+    D3D12PresentBridge* m_presentBridge = nullptr;
+#endif
 private:
 #if defined(USE_DX10) || defined(USE_DX11)
 	void AcquireDefaultOutput();
