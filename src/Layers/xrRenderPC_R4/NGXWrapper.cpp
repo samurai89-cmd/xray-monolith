@@ -13,6 +13,9 @@ static sl::ViewportHandle m_viewport{ 0 };
 
 void SLWrapper::SL_Init()
 {
+    if (m_SLInit)
+        return;
+
     sl::Preferences pref{};
     pref.showConsole = SL_Console;
     pref.logLevel = sl::LogLevel::eOff;
@@ -29,12 +32,18 @@ void SLWrapper::SL_Init()
         Msg("- NV Streamline : SDK %s Initialized", sl::Version(SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH).toStr());
     }
     else
+    {
         Msg("! NV Streamline : Initialization failed [ %s ]", sl::getResultAsStr(res));
+        return;
+    }
 
     if (SL_FAILED(res, slSetD3DDevice(HW.pDevice)))
+    {
         Msg("! NV Streamline : Failed to set D3DDevice [ %s ]", sl::getResultAsStr(res));
-    else
-        m_SLInit = true;
+        slShutdown();
+        return;
+    }
+    m_SLInit = true;
 }
 
 void SLWrapper::SL_Reflex_Init()
@@ -55,6 +64,7 @@ void SLWrapper::SL_Reflex_Init()
             if (SL_FAILED(res, slReflexGetState(state)))
             {
                 Msg("! NV Streamline : Reflex can't get the current state [ %s ]", sl::getResultAsStr(res));
+                return;
             }
 
             if (state.lowLatencyAvailable)
@@ -82,6 +92,7 @@ void SLWrapper::SL_Reflex_Init()
                 if (SL_FAILED(res, slReflexSetOptions(reflexOptions)))
                 {
                     Msg("- NV Streamline : Failed to set Reflex option [ %s ]", sl::getResultAsStr(res));
+                    m_bReflexInit = false;
                 }
             }
             else
@@ -113,19 +124,21 @@ void SLWrapper::SL_DLSS_Init()
             if (SL_FAILED(res, Update_DLSSOptions()))
             {
                 Msg("! NV Streamline : Failed to set DLSS options [ %s ]", sl::getResultAsStr(res));
+                return;
             }
             else
             {
+                m_bDlssInit = true;
                 Msg("- NV Streamline : DLSS is available.");
             }
         }
     }
-        
-    m_bDlssInit = true;
 }
 
 sl::Result SLWrapper::Update_DLSSOptions()
 {
+    if (!m_SLInit)
+        return sl::Result::eErrorNotInitialized;
     sl::DLSSOptions dlssOptions = {};
 
     // Set preferred Render Presets per Perf Quality Mode. These are typically set one time
@@ -177,7 +190,7 @@ sl::Result SLWrapper::Update_DLSSOptions()
 
 void SLWrapper::SL_DLSS_Evaluate()
 {
-    if(!m_bDlssInit)
+    if (!m_bDlssInit || !Device.PCL_currentFrame)
     {
         Msg("! NV Streamline : SL_DLSS_Evaluate() failed due an incorrect initialization.");
         return;
@@ -268,6 +281,8 @@ void SLWrapper::SL_Shutdown()
     }
 
     m_SLInit = false;
+    m_bDlssInit = false;
+    m_bReflexInit = false;
 }
 
 SLWrapper::~SLWrapper()

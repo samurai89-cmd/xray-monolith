@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: gamma0951-engine-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   SOLUTION_FILE_PATH: src/engine-vs2026.sln

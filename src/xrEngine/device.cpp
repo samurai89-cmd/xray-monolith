@@ -334,9 +334,12 @@ void mt_FreezeThread(void *ptr) {
 
 void CRenderDevice::on_idle()
 {
-    slGetNewFrameToken(Device.PCL_currentFrame);
+    // Never reuse a previous token when Streamline is unavailable or a frame request fails.
+    Device.PCL_currentFrame = nullptr;
+    if (slGetNewFrameToken(Device.PCL_currentFrame) != sl::Result::eOk)
+        Device.PCL_currentFrame = nullptr;
 
-    if (Device.slDoPCL)
+    if (Device.slDoPCL && Device.PCL_currentFrame)
     {
         slPCLSetMarker(sl::PCLMarker::ePCLatencyPing, *Device.PCL_currentFrame);
         Device.slDoPCL = false;
@@ -526,7 +529,8 @@ void CRenderDevice::on_idle()
 	Device.LuaGCDone = false;
 	Device.LuaGCCount = 0;
 
-    if (SL_FAILED(res, slReflexSleep(*Device.PCL_currentFrame))) {}
+    if (Device.PCL_currentFrame)
+        slReflexSleep(*Device.PCL_currentFrame);
 
 	secondary_tasks.run(&XRay::Engine::GameThread);
 	
@@ -560,7 +564,8 @@ void CRenderDevice::on_idle()
 		frame_record.cap[1] = CPU::QPC();
 
 #ifndef DEDICATED_SERVER
-    slPCLSetMarker(sl::PCLMarker::eRenderSubmitStart, *Device.PCL_currentFrame);
+    if (Device.PCL_currentFrame)
+        slPCLSetMarker(sl::PCLMarker::eRenderSubmitStart, *Device.PCL_currentFrame);
 
 	Statistic->RenderTOTAL_Real.FrameStart();
 	Statistic->RenderTOTAL_Real.Begin();
@@ -584,7 +589,8 @@ void CRenderDevice::on_idle()
 	Statistic->RenderTOTAL_Real.FrameEnd();
 	Statistic->RenderTOTAL.accum = Statistic->RenderTOTAL_Real.accum;
 
-    slPCLSetMarker(sl::PCLMarker::eRenderSubmitEnd, *Device.PCL_currentFrame);
+    if (Device.PCL_currentFrame)
+        slPCLSetMarker(sl::PCLMarker::eRenderSubmitEnd, *Device.PCL_currentFrame);
 #endif 
 	Device.isRendering = false;
 

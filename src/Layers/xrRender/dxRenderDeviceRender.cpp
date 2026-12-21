@@ -548,13 +548,17 @@ void dxRenderDeviceRender::End()
 		record->presented = false;
 	}
 	if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady) {
+        if (Device.PCL_currentFrame)
+            slPCLSetMarker(sl::PCLMarker::ePresentStart, *Device.PCL_currentFrame);
 #ifdef XR_DX12_BRIDGE
         const HRESULT hr = HW.Present(present_interval, present_flags);
         if (FAILED(hr)) OnBridgePresentFailed(hr);
 #else
 		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
 #endif
-		// Occluded windows or failed Presents show nothing
+        if (Device.PCL_currentFrame)
+            slPCLSetMarker(sl::PCLMarker::ePresentEnd, *Device.PCL_currentFrame);
+        // Occluded windows or failed Presents show nothing
 		if (record)
 			record->presented = hr == S_OK;
 # if defined(USE_DX11)
@@ -569,9 +573,11 @@ void dxRenderDeviceRender::End()
 
 	if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady)
     {
-        slPCLSetMarker(sl::PCLMarker::ePresentStart, *Device.PCL_currentFrame);
+        if (Device.PCL_currentFrame)
+            slPCLSetMarker(sl::PCLMarker::ePresentStart, *Device.PCL_currentFrame);
         HW.pDevice->Present(NULL, NULL, NULL, NULL);
-        slPCLSetMarker(sl::PCLMarker::ePresentEnd, *Device.PCL_currentFrame);
+        if (Device.PCL_currentFrame)
+            slPCLSetMarker(sl::PCLMarker::ePresentEnd, *Device.PCL_currentFrame);
     }
 #endif //-USE_DX10
 	//HRESULT _hr		= HW.pDevice->Present( NULL, NULL, NULL, NULL );
